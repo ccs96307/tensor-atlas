@@ -26,6 +26,13 @@ class FamilyCaptureTests(unittest.TestCase):
                     torch.testing.assert_close(route["Scaled weights"].tensor.sum(dim=1),
                                                torch.full((ids.shape[1],), 2.827))
                     self.assertIn("d2-shared", trace)
+                elif model_id == "mixtral":
+                    for i in range(1, 4):
+                        router = trace[f"d{i}-router"]
+                        expected = router.tensor.topk(2, dim=-1).indices.tolist()
+                        self.assertEqual([[route["id"] for route in row] for row in router.routes], expected)
+                        for row in router.routes:
+                            self.assertAlmostEqual(sum(route["weight"] for route in row), 1, delta=1e-6)
                 else:
                     self.assertEqual(trace["d1-qkv"].variants["K"].tensor.shape, (1, 2, ids.shape[1], 8))
                     self.assertIn("d1-rope", trace)

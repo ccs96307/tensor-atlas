@@ -1,3 +1,4 @@
+import { encoderAdapters, encoderCaptureStep } from './encoder-adapters.mjs';
 import { capturedAdapters } from './captured-families.mjs';
 
 export const browserRuntime = Object.freeze({
@@ -10,6 +11,13 @@ export const browserRuntime = Object.freeze({
 export const pytorchRuntime = 'hf-llama-pytorch';
 export const pytorchAdapters = {
   ...capturedAdapters,
+  ...encoderAdapters,
+  mixtral: {
+    kind: 'hf-mixtral-pytorch', example: 'mixtral-pytorch', className: 'MixtralForCausalLM',
+    sourceHash: '838bed5e11bc714189302bfcb872c7f715a569c2dcc90c6345a45eb4d326c8b0',
+    lines: { embed: 506, 'layer-norm': 346, qkv: 265, rope: 270, attn: 228, post: 360, ffnorm: 364, router: 114, mlp: 365, out: 366, norm: 561, head: 765 },
+    qkvLineOffsets: [0, 1, 2],
+  },
   llama: {
     kind: pytorchRuntime, example: 'llama-pytorch', className: 'LlamaForCausalLM',
     sourceHash: '4b18e2aec9f94e1545a9abc5cdbd11cf3834b9df68402d16cb69415cc5fd4c50',
@@ -134,6 +142,12 @@ function validatePyTorchStep(model, adapter, raw, tensor, length) {
     return;
   }
 
+  if (operation === 'router') {
+    const width = model.config.experts;
+    if (!tensor.routes) throw new Error('The PyTorch trace is missing its captured expert routes.');
+    Object.assign(tensor, readPyTorchView(raw, tensor, 'matrix', line, [length, width], [length, width]));
+    return;
+  }
   const width = operation === 'head' ? vocab : dimension;
   const dimensions = [1, length, width], displayed = [length, width];
   Object.assign(tensor, readPyTorchView(raw, tensor, 'sequence', line, dimensions, displayed));
@@ -150,7 +164,12 @@ function validatePyTorchStep(model, adapter, raw, tensor, length) {
 }
 
 function validateCapturedFamilyStep(expected, raw, tensor, length) {
+  const queryLength = expected.queryLength ?? length;
+  const keyLength = expected.keyLength ?? queryLength;
   const verify = (data, view, provenance, variant = false) => {
+    const tokens = provenance.length ?? queryLength;
+    const attentionDisplay = shape => (variant ? shape.join() === [queryLength, keyLength].join() :
+      shape.join() === [1, 4, queryLength, keyLength].join()) && [queryLength, keyLength];
     const dtype = provenance.dtype ?? (expected.layout === 'tokens' ? 'int64' : 'float32');
     if (data.layout !== expected.layout || data.dtype !== dtype || data.capture?.line !== provenance.line ||
         data.capture.kind !== (expected.layout === 'tokens' ? 'input' : 'upstream')) {
@@ -158,12 +177,12 @@ function validateCapturedFamilyStep(expected, raw, tensor, length) {
     }
     const shape = view.dims;
     const displays = {
-      sequence: () => shape.length === 3 && shape[0] === 1 && shape[1] === length && [length, shape[2]],
-      heads: () => shape.length === 4 && shape[0] === 1 && shape[2] === length && [length, shape[1] * shape[3]],
-      attention: () => (variant ? shape.join() === [length, length].join() :
-        shape.join() === [1, 4, length, length].join()) && [length, length],
-      matrix: () => shape.length === 2 && shape[0] === length && [length, shape[1]],
-      tokens: () => shape.join() === [1, length].join() && [1, length],
+      sequence: () => shape.length === 3 && shape[0] === 1 && shape[1] === tokens && [tokens, shape[2]],
+      heads: () => shape.length === 4 && shape[0] === 1 && shape[2] === tokens && [tokens, shape[1] * shape[3]],
+      attention: () => attentionDisplay(shape),
+      bias: () => attentionDisplay(shape),
+      matrix: () => shape.length === 2 && shape[0] === tokens && [tokens, shape[1]],
+      tokens: () => shape.join() === [1, tokens].join() && [1, tokens],
     };
     const displayed = displays[expected.layout]();
     if (!displayed || displayed.join() !== view.storedView.join() ||
@@ -174,7 +193,7 @@ function validateCapturedFamilyStep(expected, raw, tensor, length) {
   };
   verify(raw, tensor, expected.captureVariants[0] ?? expected);
   if ((tensor.variants?.length ?? 0) !== expected.captureVariants.length ||
-      (expected.layout === 'attention' && (!tensor.attention || !tensor.causal))) {
+      (expected.layout === 'attention' && (!tensor.attention || tensor.causal !== (expected.causal ?? true)))) {
     throw new Error('Captured tensor variants are missing.');
   }
   expected.captureVariants.forEach((capture, i) => {
@@ -213,8 +232,11 @@ export function restoreSnapshot(models, snapshot) {
   const validTokens = tokens => Array.isArray(tokens) && tokens.length > 0 &&
     tokens.length <= model.config.context && tokens.every(isToken);
   if (!validTokens(snapshot.tokens)) throw new Error('Invalid trace tokens.');
+  const sourceBytes = Array.from(encoder.encode(inputs.source), byte => byte + 3);
+  const decoderIds = model.config.seq2seq ? [2, ...Array.from(encoder.encode(inputs.decoderPrefix), byte => byte + 3)] : null;
   if (upstream) {
-    const expectedIds = [0, ...Array.from(encoder.encode(inputs.source), byte => byte + 3)];
+    const expectedIds = model.config.bert ? [259, ...sourceBytes, 260] :
+      model.config.seq2seq ? [...sourceBytes, 1] : [0, ...sourceBytes];
     if (JSON.stringify(snapshot.tokens) !== JSON.stringify(expectedIds)) throw new Error('PyTorch input IDs do not match the recorded prompt.');
   }
   if (!Array.isArray(snapshot.steps) || snapshot.steps.length !== model.steps.length) throw new Error('Trace steps do not match this model.');
@@ -253,11 +275,15 @@ export function restoreSnapshot(models, snapshot) {
       tensor.routes = step.routes;
     }
     if (upstream) {
-      if (model.captureOnly) validateCapturedFamilyStep(expected, step, tensor, snapshot.tokens.length);
+      if (adapter.encoder) {
+        const contract = encoderCaptureStep(model, expected, snapshot.tokens.length, decoderIds?.length);
+        validateCapturedFamilyStep(contract, step, tensor, snapshot.tokens.length);
+      } else if (model.captureOnly) validateCapturedFamilyStep(expected, step, tensor, snapshot.tokens.length);
       else validatePyTorchStep(model, adapter, step, tensor, snapshot.tokens.length);
-      if (step.id === 'tokens' &&
-          (JSON.stringify(tensor.tokens) !== JSON.stringify(snapshot.tokens) ||
-           !tensor.rows[0].every((id, index) => id === snapshot.tokens[index]))) {
+
+      const ids = step.id === 'tokens' ? snapshot.tokens : step.id === 'dec-tokens' ? decoderIds : null;
+      if (ids && (JSON.stringify(tensor.tokens) !== JSON.stringify(ids) ||
+          !tensor.rows[0].every((id, index) => id === ids[index]))) {
         throw new Error('The recorded input tensor does not match the trace tokens.');
       }
     }

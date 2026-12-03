@@ -39,6 +39,8 @@ class Observation:
     line: int | None
     view: str = "sequence"
     variants: dict[str, "Observation"] = field(default_factory=dict)
+    causal: bool = True
+    routes: list | None = None
 
 
 def source_line(function, statement):
@@ -61,7 +63,7 @@ def sample(observation):
     if observation.view == "heads":
         # Preserve HF's [batch, heads, sequence, head width] shape as metadata.
         rows = tensor[0].transpose(0, 1).flatten(1)
-    elif observation.view == "attention":
+    elif observation.view in ("attention", "bias"):
         rows = tensor[0, 0] if tensor.ndim == 4 else tensor
     else:
         rows = tensor if observation.view in ("tokens", "matrix") else tensor[0]
@@ -77,17 +79,20 @@ def sample(observation):
     }
 
 
-def make_snapshot(model_id, name, source_hash, prompt, seed, ids, output, observations, groups):
-    ranked = torch.softmax(output.logits[0, -1], dim=-1).topk(5)
+def make_snapshot(model_id, name, source_hash, prompt, seed, ids, output, observations, groups, decoder_prefix=None):
+    logits = getattr(output, "logits", None)
+    ranked = torch.softmax(logits[0, -1], dim=-1).topk(5) if logits is not None else None
     steps = []
     for key, observation in observations.items():
         entry = {"id": key, "group": groups(key), **sample(observation)}
-        if key == "tokens":
-            entry["tokens"] = ids[0].tolist()
+        if observation.view == "tokens":
+            entry["tokens"] = observation.tensor[0].tolist()
         if observation.variants:
             entry["variants"] = [{"label": label, **sample(view)} for label, view in observation.variants.items()]
+        if observation.routes is not None:
+            entry["routes"] = observation.routes
         if observation.view == "attention":
-            entry["attention"] = {"causal": True}
+            entry["attention"] = {"causal": observation.causal}
         steps.append(entry)
     return {
         "format": "tensor-atlas-trace",
@@ -99,9 +104,10 @@ def make_snapshot(model_id, name, source_hash, prompt, seed, ids, output, observ
             "weights": "seeded-random", "seed": seed, "tokenizer": "utf8-bytes", "useCache": False,
             "sourceSha256": source_hash,
         },
-        "inputs": {"source": prompt},
+        "inputs": {"source": prompt, **({"decoderPrefix": decoder_prefix} if decoder_prefix is not None else {})},
         "tokens": ids[0].tolist(),
-        "output": {"nextTokens": [{"id": i, "p": p} for i, p in zip(ranked.indices.tolist(), ranked.values.tolist())]},
+        "output": {"nextTokens": ([{"id": i, "p": p} for i, p in zip(ranked.indices.tolist(), ranked.values.tolist())]
+                                  if ranked is not None else [])},
         "limits": LIMITS,
         "steps": steps,
     }

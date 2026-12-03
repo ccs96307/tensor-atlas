@@ -153,6 +153,7 @@ function updateRuntimeControls() {
   $('captured-run').hidden = !captured;
   $('browser-demo').hidden = model.captureOnly;
   prompt.readOnly = captured;
+  prefix.readOnly = captured;
   $('run-label').textContent = captured ? 'Replay PyTorch trace' : 'Run forward pass';
   $('runtime-detail').textContent = captured ? 'PyTorch · Recorded · Random weights' : 'Browser runtime · Random weights';
   if (captured) {

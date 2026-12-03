@@ -1,4 +1,9 @@
 const definitions = [
+  { id: 'qwen2', title: 'Qwen2 / 2.5 text', family: 'Qwen · Dense decoder', feature: 'Biased Q/K/V projections', hue: 241,
+    description: 'Replay the Qwen2 text architecture used by Qwen2 and Qwen2.5, with biased Q/K/V projections, rotary positions, and grouped-query attention.',
+    className: 'Qwen2ForCausalLM', source: 'qwen2',
+    hash: '35847fd8ee493d79fefd799d1bb4e8b634633ead0d22df338ed70cdb5329b834',
+    at: [386, 233, 116, 247, 251, 252, 253, 449, 560], projection: 154, rope: 159 },
   { id: 'qwen3', title: 'Qwen3', family: 'Qwen · Dense decoder', feature: 'Q/K RMSNorm + RoPE', hue: 255,
     description: 'Inspect Qwen3’s per-head Q/K normalization before rotary embedding and grouped-query attention.',
     className: 'Qwen3ForCausalLM', source: 'qwen3',
@@ -42,10 +47,10 @@ export const capturedModels = definitions.map(definition => {
     } else {
       const qwen = id === 'qwen3';
       add(d, 'qkv', qwen ? 'Q/K RMSNorm and V projection' : 'Q / K / V projection', qwen ? 'QK NORM' : 'LINEAR', 'Q',
-        qwen ? 'Qwen3 normalizes the projected Q and K vectors within each head. V keeps the linear projection.' : 'The projection produces four query heads and two key/value heads in this configuration.',
+        qwen ? 'Qwen3 normalizes the projected Q and K vectors within each head. V keeps the linear projection.' : id === 'qwen2' ? 'Each Q, K, and V projection includes a learned bias.' : 'The projection produces four query heads and two key/value heads in this configuration.',
         projection, 'heads', QKV([projection, projection + 1, projection + 2]));
-      add(d, 'rope', qwen ? 'Rotary position embedding' : 'Partial rotary embedding', 'RoPE', '⟳',
-        qwen ? 'Rotates the normalized query and key vectors by token position.' : 'Rotates only a fraction of each Q/K head. Other channels bypass RoPE.',
+      add(d, 'rope', id === 'glm' ? 'Partial rotary embedding' : 'Rotary position embedding', 'RoPE', '⟳',
+        id === 'glm' ? 'Rotates only a fraction of each Q/K head. Other channels bypass RoPE.' : 'Rotates query and key vectors by token position.',
         rope, 'heads', QKV([rope, rope], ['Q', 'K']));
     }
     add(d, 'attn', mla ? 'MLA attention weights' : 'Grouped-query attention', mla ? 'MLA' : 'GQA', 'A',

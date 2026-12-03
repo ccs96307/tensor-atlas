@@ -179,7 +179,7 @@ export const profiles = {
   gpt2: { ...common, vocab: 259, seed: 7143, decoderLayers: 3, position: 'learned', preNorm: true, activation: gelu },
   bert: { ...common, seed: 3439, encoderLayers: 3, position: 'learned', bert: true, activation: gelu },
   t5: { ...common, seed: 2059, encoderLayers: 2, decoderLayers: 2, seq2seq: true, relative: true, preNorm: true, rms: true, attentionScale: 1, activation: x => Math.max(0, x) },
-  mixtral: { ...common, seed: 2997, decoderLayers: 3, kvHeads: 2, rotating: true, preNorm: true, rms: true, experts: 4 },
+  mixtral: { ...common, vocab: 259, seed: 2997, decoderLayers: 3, kvHeads: 2, rotating: true, preNorm: true, rms: true, experts: 4 },
 };
 
 function positions(length, positionTable, config) {

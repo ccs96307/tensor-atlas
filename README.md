@@ -6,11 +6,12 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 
 | Recorded architecture | Forward trace | Architecture feature |
 | --- | --- | --- |
+| [Qwen2 / 2.5 text](https://ccs96307.github.io/tensor-atlas/?model=qwen2&example=qwen2-pytorch#explorer) | 20 steps | Biased Q/K/V projections, rotary embedding, grouped-query attention |
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
 | [Kimi K2 text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k2&example=kimi_k2-pytorch#explorer) | 22 steps | Compressed KV, multi-head latent attention, routed and shared experts |
 | [GLM-4](https://ccs96307.github.io/tensor-atlas/?model=glm&example=glm-pytorch#explorer) | 20 steps | Partial rotary embedding and grouped-query attention |
 
-These three use recorded upstream PyTorch executions on miniature random-weight configurations. Kimi K2 covers its text decoder using Transformers' DeepSeek-V3 implementation. The multimodal Kimi K2.5 components are tracked separately in the index. The CLM filter selects the upstream causal language modeling task.
+These traces use recorded upstream PyTorch executions on miniature random-weight configurations. Kimi K2 covers its text decoder using Transformers' DeepSeek-V3 implementation. The multimodal Kimi K2.5 components are tracked separately in the index. The CLM filter selects the upstream causal language modeling task.
 
 | Architecture | Family | What to inspect |
 | --- | --- | --- |
@@ -45,7 +46,7 @@ Regenerate the index with `python3 scripts/build_hf_index.py --tag v5.25.1`. The
 
 ## Capture an upstream forward pass
 
-Open a bundled PyTorch trace to replay a recorded run. [Llama](https://ccs96307.github.io/tensor-atlas/?model=llama&example=llama-pytorch#explorer) · [GPT-2](https://ccs96307.github.io/tensor-atlas/?model=gpt2&example=gpt2-pytorch#explorer) To record your own prompt, create a Python 3.12 environment and install the pinned dependencies. For a Linux CPU environment, use:
+Open a bundled PyTorch trace to replay a recorded run. [BERT](https://ccs96307.github.io/tensor-atlas/?model=bert&example=bert-pytorch#explorer) · [T5](https://ccs96307.github.io/tensor-atlas/?model=t5&example=t5-pytorch#explorer) · [Mixtral](https://ccs96307.github.io/tensor-atlas/?model=mixtral&example=mixtral-pytorch#explorer) · [Llama](https://ccs96307.github.io/tensor-atlas/?model=llama&example=llama-pytorch#explorer) · [GPT-2](https://ccs96307.github.io/tensor-atlas/?model=gpt2&example=gpt2-pytorch#explorer) To record your own prompt, create a Python 3.12 environment and install the pinned dependencies. For a Linux CPU environment, use:
 
 ```sh
 python3.12 -m venv .venv
@@ -54,6 +55,10 @@ python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/
 python -m pip install -r capture/requirements.txt
 python capture/llama_trace.py --prompt "Hello, Llama!" --output llama-trace.json
 python capture/gpt2_trace.py --prompt "Hello, GPT-2!" --output gpt2-trace.json
+python capture/encoder_trace.py bert --prompt "Hello, BERT!" --output bert-trace.json
+python capture/encoder_trace.py t5 --prompt "Hello, T5!" --prefix "Hi" --output t5-trace.json
+python capture/family_trace.py mixtral --prompt "Hello, Mixtral!" --output mixtral-trace.json
+python capture/family_trace.py qwen2 --prompt "Hello, Qwen!" --output qwen2-trace.json
 python capture/family_trace.py qwen3 --prompt "Hello, Qwen!" --output qwen3-trace.json
 python capture/family_trace.py kimi_k2 --prompt "Hello, Kimi!" --output kimi-k2-trace.json
 python capture/family_trace.py glm --prompt "Hello, GLM!" --output glm-trace.json
@@ -62,6 +67,8 @@ python capture/family_trace.py glm --prompt "Hello, GLM!" --output glm-trace.jso
 On GitHub Pages, choose **Import trace**, select `llama-trace.json`, and click **Replay PyTorch trace**. The page replays captured values locally. **Return to browser demo** switches to the JavaScript implementation.
 
 The capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
+
+BERT captures its encoder output and both directions of attention. T5 accepts independent source text and decoder prefixes, shows the unmasked learned position bias reused within each stack, and preserves the rectangular cross-attention matrix. Mixtral records the selected experts and their normalized coefficients from its router.
 
 The 4-layer Llama and 3-layer GPT-2 configurations use seeded random parameters, CPU eager attention, and UTF-8 byte IDs. No checkpoint download is required. Up to 39 UTF-8 bytes are accepted. For verification and fixture regeneration:
 
