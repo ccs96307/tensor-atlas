@@ -25,7 +25,7 @@ test('the pinned upstream index contains distinct model types and valid source p
 });
 
 test('catalog status distinguishes PyTorch, browser demos, and registered-only model types', () => {
-  assert.deepEqual(filterIndex(catalog.entries, { status: 'pytorch' }).map(entry => entry.id), ['gpt2', 'llama']);
+  assert.deepEqual(filterIndex(catalog.entries, { status: 'pytorch' }).map(entry => entry.id), ['glm', 'gpt2', 'llama', 'qwen3']);
   assert.deepEqual(filterIndex(catalog.entries, { status: 'browser' }).map(entry => entry.id), ['bert', 'mixtral', 't5']);
   assert.equal(coverage('vit'), 'index');
   assert(filterIndex(catalog.entries, { query: 'vit ViTConfig', family: 'Vision' }).some(entry => entry.id === 'vit'));

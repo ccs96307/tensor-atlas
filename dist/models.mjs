@@ -1,3 +1,4 @@
+import { capturedModels } from './captured-families.mjs';
 import { config as llamaConfig, run as runLlama } from './llama.mjs';
 import { createRunner, profiles } from './transformer.mjs';
 
@@ -143,4 +144,4 @@ function entry(id) {
     reference: architecture.reference ?? hf(id), implementation: runtimeLink('transformer.mjs'), revision, run: createRunner(config) };
 }
 
-export const models = [entry('transformer'), entry('t5'), llama, entry('gpt2'), entry('bert'), entry('mixtral')];
+export const models = [entry('transformer'), ...capturedModels, llama, entry('gpt2'), entry('bert'), entry('t5'), entry('mixtral')];

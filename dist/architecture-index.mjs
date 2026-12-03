@@ -1,8 +1,14 @@
 import { models } from './models.mjs';
 import { pytorchAdapters } from './trace.mjs';
 
-const browserModels = new Set(models.map(model => model.id));
+const browserModels = new Set(models.filter(model => model.run).map(model => model.id));
+const supplemental = {
+  id: 'kimi_k2', config: 'DeepseekV3Config · Moonshot Kimi K2', classes: ['DeepseekV3ForCausalLM'],
+  tasks: ['causal lm'], checkpointSource: 'https://huggingface.co/moonshotai/Kimi-K2-Instruct/blob/main/config.json',
+};
 const filters = {
+  'Causal language modeling (CLM)': /^causal lm$/,
+
   'Text': /causal lm|masked lm|text encoding|sequence classification|token classification|multiple choice|^question answering|next sentence/,
   'Vision': /image|segmentation|video classification|object detection|depth|backbone|mask generation|keypoint|pose|normal estimation|pointmap/,
   'Audio & speech': /audio|speech|ctc|rnnt|tdt|spectrogram|waveform/,
@@ -18,7 +24,8 @@ export function taskFamilies(entry) {
 }
 
 export function filterIndex(entries, { query = '', status = 'all', family = 'all' } = {}) {
-  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const normalized = query.toLowerCase().trim();
+  const terms = (normalized === 'clm' ? 'causal lm' : normalized).split(/\s+/).filter(Boolean);
   return entries.filter(entry => {
     if (status !== 'all' && coverage(entry.id) !== status) return false;
     if (family !== 'all' && !taskFamilies(entry).includes(family)) return false;
@@ -91,8 +98,8 @@ export function mountArchitectureIndex() {
       detail.append(element('span', 'coverage-badge ' + state, labels[state]),
         element('small', '', entry.classes.join(' · ') || (entry.tasks.length ? 'Task mappings' : 'Config registration')));
       const actions = element('div', 'architecture-links');
-      actions.append(link('Source', sourceBase + entry.source, true));
-      if (state !== 'index') actions.append(link('Browser demo', '?model=' + entry.id + '#explorer'));
+      actions.append(link(entry.checkpointSource ? 'Checkpoint configuration' : 'Source', entry.checkpointSource ?? sourceBase + entry.source, true));
+      if (browserModels.has(entry.id)) actions.append(link('Browser demo', '?model=' + entry.id + '#explorer'));
       if (state === 'pytorch') actions.append(link('Replay trace', '?model=' + entry.id + '&example=' + pytorchAdapters[entry.id].example + '#explorer'));
       row.append(identity, detail, actions);
       return row;
@@ -112,9 +119,11 @@ export function mountArchitectureIndex() {
       const response = await fetch(new URL('./hf-architecture-index.json', import.meta.url));
       if (!response.ok) throw new Error('Index unavailable');
       index = await response.json();
+      const count = index.entries.length;
+      if (!index.entries.some(entry => entry.id === supplemental.id)) index.entries.push(supplemental);
       const recorded = index.entries.filter(entry => coverage(entry.id) === 'pytorch').length;
-      const runnable = index.entries.filter(entry => coverage(entry.id) !== 'index').length;
-      counter.textContent = index.version + ' · ' + index.entries.length + ' model types · ' + runnable + ' browser demos · ' + recorded + ' PyTorch traces';
+      counter.textContent = index.version + ' · ' + count + ' registered model types · ' + recorded + ' PyTorch replays';
+
       form.hidden = false;
       render();
     } catch {

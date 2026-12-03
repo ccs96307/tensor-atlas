@@ -60,7 +60,8 @@ Exit criterion. Contributors can add a verified model without editing the explor
 - [x] Index the registered model types in a pinned Hugging Face release with source links and Tensor Atlas support labels.
 - [x] Add a second pinned PyTorch capture adapter for GPT-2 and verify it against the uninstrumented upstream model.
 - [ ] Extend the release index into a compatibility matrix for individual operations, configurations, runtimes, and trace fidelity.
-- [ ] Add dense decoder variants such as Mistral, Gemma, and Qwen. Prioritize architectural features distinct from the existing examples.
+- [x] Add Qwen3, Kimi K2 text, and GLM-4 upstream forward replays.
+- [ ] Add more dense decoder variants such as Mistral, Gemma, and other Qwen releases. Prioritize architectural features distinct from the existing examples.
 - [ ] Add an additional sparse architecture with distinct routing, plus a long-context variant with sliding-window or sparse attention.
 - [ ] Add encoder-only task heads and encoder–decoder variants such as BART.
 - [ ] Add ViT first for vision, then a multimodal Transformer with separate image and text data paths.

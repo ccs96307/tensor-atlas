@@ -1,3 +1,5 @@
+import { capturedAdapters } from './captured-families.mjs';
+
 export const browserRuntime = Object.freeze({
   kind: 'browser-mini',
   engine: 'Tensor Atlas JavaScript',
@@ -7,6 +9,7 @@ export const browserRuntime = Object.freeze({
 
 export const pytorchRuntime = 'hf-llama-pytorch';
 export const pytorchAdapters = {
+  ...capturedAdapters,
   llama: {
     kind: pytorchRuntime, example: 'llama-pytorch', className: 'LlamaForCausalLM',
     sourceHash: '4b18e2aec9f94e1545a9abc5cdbd11cf3834b9df68402d16cb69415cc5fd4c50',
@@ -146,6 +149,42 @@ function validatePyTorchStep(model, adapter, raw, tensor, length) {
   }
 }
 
+function validateCapturedFamilyStep(expected, raw, tensor, length) {
+  const verify = (data, view, provenance, variant = false) => {
+    const dtype = provenance.dtype ?? (expected.layout === 'tokens' ? 'int64' : 'float32');
+    if (data.layout !== expected.layout || data.dtype !== dtype || data.capture?.line !== provenance.line ||
+        data.capture.kind !== (expected.layout === 'tokens' ? 'input' : 'upstream')) {
+      throw new Error('Invalid captured tensor provenance.');
+    }
+    const shape = view.dims;
+    const displays = {
+      sequence: () => shape.length === 3 && shape[0] === 1 && shape[1] === length && [length, shape[2]],
+      heads: () => shape.length === 4 && shape[0] === 1 && shape[2] === length && [length, shape[1] * shape[3]],
+      attention: () => (variant ? shape.join() === [length, length].join() :
+        shape.join() === [1, 4, length, length].join()) && [length, length],
+      matrix: () => shape.length === 2 && shape[0] === length && [length, shape[1]],
+      tokens: () => shape.join() === [1, length].join() && [1, length],
+    };
+    const displayed = displays[expected.layout]();
+    if (!displayed || displayed.join() !== view.storedView.join() ||
+        (dtype === 'int64' && !view.rows.every(row => row.every(Number.isSafeInteger)))) {
+      throw new Error('Invalid captured tensor layout.');
+    }
+    Object.assign(view, { capture: { line: provenance.line }, dtype, layout: expected.layout });
+  };
+  verify(raw, tensor, expected.captureVariants[0] ?? expected);
+  if ((tensor.variants?.length ?? 0) !== expected.captureVariants.length ||
+      (expected.layout === 'attention' && (!tensor.attention || !tensor.causal))) {
+    throw new Error('Captured tensor variants are missing.');
+  }
+  expected.captureVariants.forEach((capture, i) => {
+    const variant = tensor.variants[i];
+    if (variant.label !== capture.label) throw new Error('Invalid captured tensor variant.');
+    verify(raw.variants[i], variant, capture, true);
+  });
+  if (expected.layout === 'tokens' && !tensor.tokens) throw new Error('Captured input tokens are missing.');
+}
+
 function validPyTorchRuntime(runtime, adapter) {
   return runtime.engine === 'PyTorch' &&
     typeof runtime.torchVersion === 'string' && /^2\.7\.1(?:\+[a-z0-9.]{1,24})?$/.test(runtime.torchVersion) &&
@@ -161,7 +200,7 @@ export function restoreSnapshot(models, snapshot) {
   if (!model) throw new Error('This model is not supported by the explorer.');
   const adapter = pytorchAdapters[model.id];
   const upstream = adapter && snapshot.runtime?.kind === adapter.kind;
-  if (upstream ? !validPyTorchRuntime(snapshot.runtime, adapter) : snapshot.runtime?.kind !== browserRuntime.kind) {
+  if (upstream ? !validPyTorchRuntime(snapshot.runtime, adapter) : snapshot.runtime?.kind !== browserRuntime.kind || model.captureOnly) {
     throw new Error('This trace runtime or source version is not supported.');
   }
   const inputs = snapshot.inputs;
@@ -214,7 +253,8 @@ export function restoreSnapshot(models, snapshot) {
       tensor.routes = step.routes;
     }
     if (upstream) {
-      validatePyTorchStep(model, adapter, step, tensor, snapshot.tokens.length);
+      if (model.captureOnly) validateCapturedFamilyStep(expected, step, tensor, snapshot.tokens.length);
+      else validatePyTorchStep(model, adapter, step, tensor, snapshot.tokens.length);
       if (step.id === 'tokens' &&
           (JSON.stringify(tensor.tokens) !== JSON.stringify(snapshot.tokens) ||
            !tensor.rows[0].every((id, index) => id === snapshot.tokens[index]))) {

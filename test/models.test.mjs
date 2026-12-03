@@ -6,7 +6,7 @@ import { models } from '../dist/models.mjs';
 const find = id => models.find(model => model.id === id);
 const close = (a, b) => Math.abs(a - b) < 1e-6;
 
-for (const model of models) {
+for (const model of models.filter(entry => entry.run)) {
   test(model.title + ' delivers the tensors declared by its explorer', () => {
     for (const prompt of ['', 'Go', '你好', 'x'.repeat(model.config.bert ? 38 : 39)]) {
       const { trace, top } = model.run(prompt, 'Hi');

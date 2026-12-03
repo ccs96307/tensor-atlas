@@ -5,7 +5,7 @@ import { modelTopology } from '../dist/model-map.mjs';
 import { models } from '../dist/models.mjs';
 import { restoreSnapshot, traceSnapshot } from '../dist/trace.mjs';
 
-for (const model of models) {
+for (const model of models.filter(entry => entry.run)) {
   test(model.title + ' maps every module to a model path', () => {
     const map = modelTopology(model);
     assert.deepEqual(map.lanes.flatMap(lane => lane.keys), model.groups.map(group => group.key));
@@ -47,7 +47,7 @@ for (const model of models) {
 }
 
 test('browser snapshots restore tensor views, bounds and run inputs', () => {
-  for (const model of models) {
+  for (const model of models.filter(entry => entry.run)) {
     const inputs = model.config.seq2seq ? { source: '輸入 sequence', decoderPrefix: 'response' } : { source: '輸入 sequence' };
     const run = model.run(inputs.source, inputs.decoderPrefix);
     const snapshot = JSON.parse(JSON.stringify(traceSnapshot(model, run, inputs)));

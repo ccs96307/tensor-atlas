@@ -4,6 +4,14 @@
 
 Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start with the original Transformer as a baseline, then compare how different architecture families handle input, positions, attention, and output.
 
+| Recorded architecture | Forward trace | Architecture feature |
+| --- | --- | --- |
+| [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
+| [Kimi K2 text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k2&example=kimi_k2-pytorch#explorer) | 22 steps | Compressed KV, multi-head latent attention, routed and shared experts |
+| [GLM-4](https://ccs96307.github.io/tensor-atlas/?model=glm&example=glm-pytorch#explorer) | 20 steps | Partial rotary embedding and grouped-query attention |
+
+These three use recorded upstream PyTorch executions on miniature random-weight configurations. Kimi K2 covers its text decoder using Transformers' DeepSeek-V3 implementation. The multimodal Kimi K2.5 components are tracked separately in the index. The CLM filter selects the upstream causal language modeling task.
+
 | Architecture | Family | What to inspect |
 | --- | --- | --- |
 | [Transformer](https://ccs96307.github.io/tensor-atlas/?model=transformer) | Encoder–decoder | Sinusoidal positions, post-LayerNorm, and encoder memory feeding cross-attention |
@@ -46,11 +54,14 @@ python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/
 python -m pip install -r capture/requirements.txt
 python capture/llama_trace.py --prompt "Hello, Llama!" --output llama-trace.json
 python capture/gpt2_trace.py --prompt "Hello, GPT-2!" --output gpt2-trace.json
+python capture/family_trace.py qwen3 --prompt "Hello, Qwen!" --output qwen3-trace.json
+python capture/family_trace.py kimi_k2 --prompt "Hello, Kimi!" --output kimi-k2-trace.json
+python capture/family_trace.py glm --prompt "Hello, GLM!" --output glm-trace.json
 ```
 
 On GitHub Pages, choose **Import trace**, select `llama-trace.json`, and click **Replay PyTorch trace**. The page replays captured values locally. **Return to browser demo** switches to the JavaScript implementation.
 
-Both capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
+The capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
 
 The 4-layer Llama and 3-layer GPT-2 configurations use seeded random parameters, CPU eager attention, and UTF-8 byte IDs. No checkpoint download is required. Up to 39 UTF-8 bytes are accepted. For verification and fixture regeneration:
 

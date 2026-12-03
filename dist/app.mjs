@@ -22,7 +22,11 @@ const icon = name => '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" f
 document.querySelectorAll('[data-icon]').forEach(e => { e.innerHTML = icon(e.dataset.icon); });
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
-const initialModel = () => models.find(entry => entry.id === new URL(location.href).searchParams.get('model')) ?? models[0];
+function initialModel() {
+  const id = new URL(location.href).searchParams.get('model');
+  const alias = { qwen: 'qwen3', kimi: 'kimi_k2', 'glm-4': 'glm' };
+  return models.find(entry => entry.id === (Object.hasOwn(alias, id) ? alias[id] : id)) ?? models[0];
+}
 let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null;
 const timeline = $('timeline'), tree = $('tree'), catalog = $('model-catalog');
 const prompt = $('prompt'), prefix = $('prefix'), error = $('prompt-error');
@@ -37,13 +41,13 @@ const isExample = () => isPyTorch() && new URL(location.href).searchParams.get('
 
 for (const entry of models) {
   const link = create('a', 'model-link');
-  link.href = '?model=' + entry.id;
+  link.href = '?model=' + entry.id + (entry.captureOnly ? '&example=' + pytorchAdapters[entry.id].example + '#explorer' : '');
   link.dataset.model = entry.id;
   link.style.setProperty('--model-hue', entry.hue);
   link.append(create('span', 'model-family', entry.family), create('strong', 'model-name', entry.title),
     create('span', 'model-feature', entry.feature));
   link.addEventListener('click', event => {
-    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (entry.captureOnly || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     if (model === entry) return;
     history.pushState(null, '', link.href);
@@ -51,7 +55,7 @@ for (const entry of models) {
   });
   catalog.append(link);
 }
-addEventListener('popstate', () => { loadModel(initialModel()); loadPyTorchExample(); });
+addEventListener('popstate', loadLocation);
 
 function drawTree() {
   tree.replaceChildren();
@@ -126,7 +130,8 @@ function loadModel(entry, imported = null) {
   $('diagram').removeAttribute('data-group');
   const params = new URL(location.href).searchParams;
   const linkedStep = model.steps.findIndex(item => item.id === params.get('step'));
-  const initialStep = isPyTorch() ? 0 : model.steps.findIndex(item => item.id === model.defaultStep);
+  const defaultStep = model.steps.findIndex(item => item.id === model.defaultStep);
+  const initialStep = isPyTorch() && !model.captureOnly ? 0 : defaultStep;
   const linkedVariant = params.get('tensor');
   select(linkedStep < 0 ? initialStep : linkedStep, linkedVariant);
   setFlowView(linkedStep < 0 && !isPyTorch() ? 'map' : 'operations');
@@ -146,6 +151,7 @@ function runForward(source, decoderPrefix) {
 function updateRuntimeControls() {
   const captured = isPyTorch();
   $('captured-run').hidden = !captured;
+  $('browser-demo').hidden = model.captureOnly;
   prompt.readOnly = captured;
   $('run-label').textContent = captured ? 'Replay PyTorch trace' : 'Run forward pass';
   $('runtime-detail').textContent = captured ? 'PyTorch · Recorded · Random weights' : 'Browser runtime · Random weights';
@@ -422,7 +428,7 @@ function drawInspector() {
   if (isPyTorch()) {
     const line = selected.capture.line;
     source.append(create('div', 'micro', 'CAPTURED PYTORCH TENSOR'));
-    if (line) source.append(sourceLink('Executed modeling_' + model.id + '.py · L' + line, model.reference + '#L' + line, 'upstream-source'));
+    if (line) source.append(sourceLink('Executed modeling_' + (activeAdapter().source ?? model.id) + '.py · L' + line, model.reference + '#L' + line, 'upstream-source'));
     else source.append(create('p', 'provenance-copy', 'Input tensor passed to ' + activeAdapter().className + '.forward.'));
   } else {
     source.append(create('div', 'micro', importedSnapshot ? 'IMPORTED TRACE · TENSOR PROVENANCE' : 'LIVE RUN · TENSOR PROVENANCE'));
@@ -556,6 +562,18 @@ traceFile.onchange = async () => {
   }
 };
 
+function loadLocation() {
+  const entry = initialModel();
+  if (entry.captureOnly) {
+    const url = new URL(location.href);
+    url.searchParams.set('model', entry.id);
+    url.searchParams.set('example', pytorchAdapters[entry.id].example);
+    history.replaceState(null, '', url);
+  }
+  loadModel(entry.captureOnly ? models[0] : entry);
+  loadPyTorchExample();
+}
+
 async function loadPyTorchExample() {
   const requested = location.href;
   const example = new URL(requested).searchParams.get('example');
@@ -625,8 +643,7 @@ $('run-form').onsubmit = event => {
 const about = $('about');
 $('about-open').onclick = () => about.showModal();
 $('about-close').onclick = () => about.close();
-loadModel(model);
-loadPyTorchExample();
+loadLocation();
 mountArchitectureIndex();
 
 function paintBlueprint() {

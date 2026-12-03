@@ -64,7 +64,7 @@ def sample(observation):
     elif observation.view == "attention":
         rows = tensor[0, 0] if tensor.ndim == 4 else tensor
     else:
-        rows = tensor if observation.view == "tokens" else tensor[0]
+        rows = tensor if observation.view in ("tokens", "matrix") else tensor[0]
     height, width = rows.shape
     return {
         "shape": list(tensor.shape),
