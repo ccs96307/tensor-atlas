@@ -1,4 +1,5 @@
-import { config, run, tokenLabel } from './llama.mjs';
+import { models } from './models.mjs';
+import { displayToken } from './transformer.mjs';
 
 const icons = {
   code: '<path d="m9 6-6 6 6 6m6-12 6 6-6 6m-2-15-2 18"/>',
@@ -18,68 +19,111 @@ const icon = name => '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" f
 document.querySelectorAll('[data-icon]').forEach(e => { e.innerHTML = icon(e.dataset.icon); });
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
-const ref = 'https://github.com/huggingface/transformers/blob/v4.53.3/src/transformers/models/llama/modeling_llama.py';
-const steps = [];
-function step(id, group, label, badge, glyph, copy, line, code, tone = '') {
-  steps.push({ id, group, label, badge, glyph, copy, line, code, tone });
-}
-step('tokens', 'input', 'Tokenization', 'UTF-8', 'ID', 'UTF-8 bytes become token IDs. The beginning-of-sequence token is prepended.', null, 'Browser tokenizer · llama.mjs');
-step('embed', 'input', 'Token embedding', 'LOOKUP', 'E', 'Each token ID selects a row of the embedding table, creating one feature vector per position.', 405, 'inputs_embeds = self.embed_tokens(input_ids)');
-for (let i = 1; i <= config.layers; i++) {
-  step(i + '-norm', i, 'Input RMSNorm', 'NORM', 'σ', 'Rescales each token by the root mean square of its hidden features.', 63, 'variance = hidden_states.pow(2).mean(-1, keepdim=True)');
-  step(i + '-qkv', i, 'Q / K / V projection', 'LINEAR', 'Q', 'Projects the hidden state into queries, keys, and values. Four query heads share two key/value heads.', 231, 'query_states = self.q_proj(hidden_states)');
-  step(i + '-rope', i, 'Rotary position embedding', 'RoPE', '⟳', 'Rotates pairs of query and key features by angles determined by their position and frequency.', 236, 'query_states, key_states = apply_rotary_pos_emb(…)');
-  step(i + '-attn', i, 'Grouped-query attention', 'GQA', 'A', 'Queries attend to keys up to their own position. Two query heads share each key/value head.', 185, 'attn_weights = nn.functional.softmax(…)', 'attention');
-  step(i + '-post', i, 'Attention residual', 'ADD', '+', 'The projected attention result is added back to the layer input.', 301, 'hidden_states = residual + hidden_states', 'output');
-  step(i + '-ffnorm', i, 'Post-attention RMSNorm', 'NORM', 'σ', 'Normalizes the hidden state before it enters the feed-forward network.', 305, 'hidden_states = self.post_attention_layernorm(hidden_states)');
-  step(i + '-mlp', i, 'SwiGLU feed-forward', 'MLP', 'ƒ', 'A SiLU gate modulates an up-projection before the result is projected back to model width.', 151, 'down_proj = self.down_proj(…)', 'mlp');
-  step(i + '-out', i, 'Output residual', 'ADD', '+', 'Adds the feed-forward result to the post-attention hidden state.', 307, 'hidden_states = residual + hidden_states', 'output');
-}
-step('norm', 'output', 'Final RMSNorm', 'NORM', 'σ', 'Rescales the final hidden features before vocabulary projection.', 458, 'hidden_states = self.norm(hidden_states)');
-step('head', 'output', 'LM head', 'LOGITS', 'ƒ', 'Projects the hidden state into vocabulary logits. Softmax gives the next-token distribution.', 569, 'logits = self.lm_head(hidden_states[…])', 'output');
+const initialModel = () => models.find(entry => entry.id === new URL(location.href).searchParams.get('model')) ?? models[0];
+let model = initialModel(), result, current = 0, variant = 0, timer = null;
+const timeline = $('timeline'), tree = $('tree'), catalog = $('model-catalog');
+const prompt = $('prompt'), prefix = $('prefix'), error = $('prompt-error');
+const textEncoder = new TextEncoder();
+const selectedStep = () => model.steps[current];
+const selectedGroup = () => model.groups.find(group => group.key === selectedStep().group);
+const isLayer = group => typeof group.index === 'number';
 
-const groups = [
-  { label: 'Token embedding', key: 'input', icon: 'grid', index: 'IN', section: 'INPUT' },
-  ...Array.from({ length: config.layers }, (_, i) => ({ label: 'Decoder layer ' + pad(i + 1), key: i + 1, icon: 'layers', index: pad(i + 1), section: i === 0 ? 'TRANSFORMER STACK' : '' })),
-  { label: 'Output projection', key: 'output', icon: 'output', index: 'OUT', section: 'OUTPUT' },
-];
-let result = run($('prompt').value), current = 5, variant = 0, timer = null;
-const timeline = $('timeline');
-timeline.max = String(steps.length - 1);
-const tree = $('tree');
-for (const group of groups) {
-  if (group.section) {
-    const title = document.createElement('div');
-    title.className = 'tree-label';
-    title.textContent = group.section;
-    tree.append(title);
-  }
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.dataset.group = String(group.key);
-  button.innerHTML = '<span class="tree-icon">' + icon(group.icon) + '</span>' + group.label + '<span class="tree-index">' + group.index + '</span>';
-  button.onclick = () => {
-    stop();
-    select(steps.findIndex(item => item.group === group.key && (!Number.isInteger(group.key) || item.id.endsWith('-attn'))));
-  };
-  tree.append(button);
+for (const entry of models) {
+  const link = create('a', 'model-link');
+  link.href = '?model=' + entry.id;
+  link.dataset.model = entry.id;
+  link.style.setProperty('--model-hue', entry.hue);
+  link.append(create('span', 'model-family', entry.family), create('strong', 'model-name', entry.title),
+    create('span', 'model-feature', entry.feature));
+  link.addEventListener('click', event => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (model === entry) return;
+    history.pushState(null, '', link.href);
+    loadModel(entry);
+  });
+  catalog.append(link);
 }
+addEventListener('popstate', () => loadModel(initialModel()));
+
+function drawTree() {
+  tree.replaceChildren();
+  for (const group of model.groups) {
+    if (group.section) tree.append(create('div', 'tree-label', group.section));
+    const button = create('button');
+    button.type = 'button';
+    button.dataset.group = String(group.key);
+    const glyph = create('span', 'tree-icon');
+    glyph.innerHTML = icon(group.icon);
+    button.append(glyph, create('span', '', group.label), create('span', 'tree-index', isLayer(group) ? pad(group.index) : group.index));
+    button.onclick = () => jumpToGroup(group.key);
+    tree.append(button);
+  }
+}
+
+function jumpToGroup(key) {
+  stop();
+  const first = model.steps.findIndex(item => item.group === key);
+  const attention = model.steps.findIndex(item => item.group === key && item.tone === 'attention');
+  select(attention < 0 ? first : attention);
+}
+
+function loadModel(entry) {
+  stop();
+  model = entry;
+  const { config } = model;
+  $('model-title').textContent = model.title + '.';
+  $('model-family').textContent = model.family.toUpperCase();
+  $('model-description').textContent = model.description;
+  document.title = model.title + ' · Tensor Atlas';
+  const reference = document.querySelector('.repo');
+  reference.href = model.reference;
+  reference.setAttribute('aria-label', model.title + ' architecture reference');
+  $('runtime-name').textContent = 'Mini ' + model.title;
+  $('model-specs').replaceChildren(...[
+    [config.encoderLayers, 'Encoder layers'],
+    [config.decoderLayers, 'Decoder layers'],
+    [config.heads, 'Query heads'],
+    [config.kvHeads !== config.heads ? config.kvHeads : 0, 'KV heads'],
+    [config.experts, 'Experts'],
+  ].filter(([value]) => value).map(([value, label]) => {
+    const chip = create('span');
+    chip.append(create('b', '', pad(value)), document.createTextNode(label));
+    return chip;
+  }));
+  catalog.querySelectorAll('.model-link').forEach(link => {
+    if (link.dataset.model === model.id) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+  $('prefix-wrap').hidden = !config.seq2seq;
+  $('prompt-label').textContent = config.seq2seq ? 'SOURCE TEXT' : 'INPUT TEXT';
+  const invalid = validateInputs();
+  result = invalid ? model.run('Hello, world!', 'Hi') : model.run(prompt.value, prefix.value);
+  if (invalid) error.textContent += ' The explorer is showing the sample trace.';
+  timeline.max = String(model.steps.length - 1);
+  drawTree();
+  $('diagram').removeAttribute('data-group');
+  select(model.steps.findIndex(item => item.id === model.defaultStep));
+  paintBlueprint();
+}
+
+
 function drawFlow() {
-  const currentStep = steps[current];
-  const group = currentStep.group;
+  const currentStep = selectedStep();
+  const group = selectedGroup();
   const diagram = $('diagram');
   const retain = document.activeElement?.dataset?.step;
-  $('block-label').textContent = Number.isInteger(group) ? 'LAYER ' + pad(group) + ' / ' + pad(config.layers) : group.toUpperCase();
-  if (diagram.dataset.group !== String(group)) {
+  $('block-label').textContent = group.label.toUpperCase();
+  if (diagram.dataset.group !== String(group.key)) {
     diagram.replaceChildren();
-    diagram.dataset.group = String(group);
+    diagram.dataset.group = String(group.key);
     const before = document.createElement('p');
     before.className = 'flow-caption';
-    before.textContent = group === 'input' ? 'INPUT TEXT' : group === 'output' ? 'FINAL HIDDEN STATE' : 'INPUT HIDDEN STATE';
+    before.textContent = group.key === 'input' ? 'INPUT TEXT' : group.key === 'decoder-input' ? 'DECODER PREFIX' : group.key === 'output' ? 'FINAL HIDDEN STATE' : 'INPUT HIDDEN STATE';
     diagram.append(before);
     const column = document.createElement('div');
     column.className = 'flow-group';
-    if (Number.isInteger(group)) {
+    if (model.id === 'llama' && isLayer(group)) {
       for (const branch of ['attn-branch', 'mlp-branch']) {
         const residual = document.createElement('div');
         residual.className = 'residual ' + branch;
@@ -88,7 +132,7 @@ function drawFlow() {
         column.append(residual);
       }
     }
-    const visible = steps.filter(item => item.group === group);
+    const visible = model.steps.filter(item => item.group === group.key);
     for (const [i, item] of visible.entries()) {
       if (i) {
         const connector = document.createElement('div');
@@ -100,13 +144,22 @@ function drawFlow() {
       button.className = 'flow-node ' + item.tone;
       button.dataset.step = item.id;
       button.innerHTML = '<span class="glyph" aria-hidden="true">' + item.glyph + '</span><span>' + item.label + '</span><small>' + item.badge + '</small>';
-      button.onclick = () => { stop(); select(steps.indexOf(item)); };
+      button.onclick = () => { stop(); select(model.steps.indexOf(item)); };
       column.append(button);
     }
     diagram.append(column);
     const after = document.createElement('p');
     after.className = 'flow-caption flow-footer';
-    after.textContent = group === 'output' ? 'NEXT TOKEN DISTRIBUTION' : 'OUTPUT HIDDEN STATE';
+    after.textContent = group.key === 'output' && !model.config.bert ? 'NEXT TOKEN DISTRIBUTION' : 'OUTPUT HIDDEN STATE';
+    if (visible.some(item => item.id.endsWith('-cross-attn'))) {
+      const memory = create('button', 'memory-link', 'Inspect encoder memory · K / V');
+      memory.type = 'button';
+      memory.onclick = () => {
+        jumpToGroup('memory');
+        diagram.querySelector('[data-step="memory"]').focus();
+      };
+      diagram.append(memory);
+    }
     diagram.append(after);
   }
   diagram.querySelectorAll('[data-step]').forEach(button => {
@@ -116,7 +169,7 @@ function drawFlow() {
     if (button.dataset.step === retain && document.activeElement === document.body) button.focus();
   });
   tree.querySelectorAll('[data-group]').forEach(button => {
-    const active = button.dataset.group === String(group);
+    const active = button.dataset.group === String(group.key);
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
   });
@@ -128,18 +181,19 @@ function create(tag, className, text) {
   return element;
 }
 function drawInspector() {
-  const item = steps[current], tensor = result.trace[item.id];
+  const item = selectedStep(), tensor = result.trace[item.id];
+  const tokens = tensor.tokens ?? (item.id === 'tokens' ? result.ids : null);
   const selected = tensor.variants?.[variant] ?? tensor;
   const panel = $('inspector');
   panel.replaceChildren();
-  panel.append(create('div', 'inspect-kicker', item.group === 'input' ? 'INPUT' : item.group === 'output' ? 'OUTPUT' : 'DECODER LAYER ' + pad(item.group)));
+  panel.append(create('div', 'inspect-kicker', selectedGroup().label.toUpperCase()));
   panel.append(create('h3', 'inspect-name', item.label), create('p', 'inspect-copy', item.copy));
   const shape = create('div', 'shape');
   shape.append(create('span', 'micro', tensor.variants ? 'VIEW SHAPE' : 'OUTPUT SHAPE'), create('code', '', '[' + selected.dims.join(' × ') + ']'));
   panel.append(shape);
   const view = create('div', 'inspector-view');
   const header = create('div', 'visual-head');
-  header.append(create('span', 'micro', tensor.attention ? 'ATTENTION MAP' : item.id === 'tokens' ? 'TOKEN IDS' : 'TENSOR VALUES'));
+  header.append(create('span', 'micro', tensor.attention ? 'ATTENTION MAP' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
   if (tensor.variants) {
     const variants = create('div', 'variants');
     tensor.variants.forEach((value, index) => {
@@ -152,15 +206,15 @@ function drawInspector() {
     header.append(variants);
   }
   view.append(header);
-  if (item.id === 'tokens') {
-    const tokens = create('div', 'tokens');
-    result.ids.forEach(id => {
-      const token = create('span', 'token', tokenLabel(id));
+  if (tokens) {
+    const tokenList = create('div', 'tokens');
+    tokens.forEach(id => {
+      const token = create('span', 'token', displayToken(id));
       token.title = 'Token ID ' + id;
-      token.setAttribute('aria-label', tokenLabel(id) + ', ID ' + id);
-      tokens.append(token);
+      token.setAttribute('aria-label', displayToken(id) + ', ID ' + id);
+      tokenList.append(token);
     });
-    view.append(tokens);
+    view.append(tokenList);
   } else {
     const rows = selected.rows;
     const shownRows = tensor.attention ? rows.length : Math.min(rows.length, 8);
@@ -177,7 +231,7 @@ function drawInspector() {
       for (let col = 0; col < shownCols; col++) {
         const value = rows[row][col];
         const amount = Math.abs(value) / limit;
-        const masked = tensor.attention && col > row;
+        const masked = tensor.attention && tensor.causal !== false && col > row;
         const label = '[' + row + ', ' + col + '] = ' + value.toFixed(5) + (masked ? ' (masked)' : '');
         const cell = create('button', 'tensor-cell');
         cell.type = 'button';
@@ -200,6 +254,7 @@ function drawInspector() {
     view.append(grid, legend, sample);
   }
   panel.append(view);
+  if (tensor.routes) drawRoutes(panel, tensor.routes);
   if (item.id === 'head') {
     const output = create('div', 'code-card');
     output.append(create('div', 'micro', 'TOP 5 NEXT TOKENS'));
@@ -218,32 +273,48 @@ function drawInspector() {
     panel.append(output);
   }
   const source = create('div', 'code-card');
-  const link = create('a', 'code-line', item.code);
-  link.href = item.line === null ? './llama.mjs' : ref + '#L' + item.line;
+  const baseline = model.id === 'transformer' && !tokens;
+  const link = create('a', 'code-line', item.code ?? (item.line ? 'modeling_' + model.id + '.py · L' + item.line : baseline ? 'Attention Is All You Need · §3' : 'Browser implementation'));
+  link.href = item.line ? model.reference + '#L' + item.line : baseline ? model.reference : model.implementation;
   link.target = '_blank';
   link.rel = 'noreferrer';
-  source.append(create('div', 'micro', item.line === null ? 'IMPLEMENTATION' : 'PYTORCH REFERENCE · L' + item.line), link);
+  source.append(create('div', 'micro', item.line ? 'PYTORCH REFERENCE · L' + item.line : baseline ? 'ARCHITECTURE REFERENCE' : 'IMPLEMENTATION'), link);
   panel.append(source);
 }
+function drawRoutes(panel, routes) {
+  const output = create('div', 'code-card');
+  output.append(create('div', 'micro', 'SELECTED EXPERTS BY TOKEN'));
+  const list = create('div', 'route-list');
+  routes.forEach((experts, position) => {
+    const row = create('div', 'route-row');
+    row.append(create('span', 'route-position', pad(position) + ' · ' + displayToken(result.ids[position])));
+    experts.forEach(expert => row.append(create('span', 'route-expert',
+      'E' + (expert.id + 1) + ' · ' + (expert.weight * 100).toFixed(1) + '%')));
+    list.append(row);
+  });
+  output.append(list);
+  panel.append(output);
+}
+
 function select(index) {
-  current = Math.max(0, Math.min(steps.length - 1, index));
+  current = Math.max(0, Math.min(model.steps.length - 1, index));
   variant = 0;
   timeline.value = String(current);
-  timeline.setAttribute('aria-valuetext', steps[current].label + ', step ' + (current + 1) + ' of ' + steps.length);
-  $('step-label').textContent = pad(current + 1) + ' / ' + pad(steps.length);
+  timeline.setAttribute('aria-valuetext', selectedStep().label + ', step ' + (current + 1) + ' of ' + model.steps.length);
+  $('step-label').textContent = pad(current + 1) + ' / ' + pad(model.steps.length);
   $('prev').disabled = current === 0;
-  $('next').disabled = current === steps.length - 1;
+  $('next').disabled = current === model.steps.length - 1;
   drawFlow();
   drawInspector();
 }
 function togglePlay() {
   if (timer !== null) { stop(); return; }
-  if (current === steps.length - 1) select(0);
+  if (current === model.steps.length - 1) select(0);
   $('play').innerHTML = icon('pause');
   $('play').setAttribute('aria-label', 'Pause trace');
   timer = setInterval(() => {
     select(current + 1);
-    if (current === steps.length - 1) stop();
+    if (current === model.steps.length - 1) stop();
   }, 570);
 }
 function stop() {
@@ -256,29 +327,35 @@ $('prev').onclick = () => { stop(); select(current - 1); };
 $('next').onclick = () => { stop(); select(current + 1); };
 $('play').onclick = togglePlay;
 timeline.oninput = () => { stop(); select(Number(timeline.value)); };
-const prompt = $('prompt'), count = $('prompt-count'), error = $('prompt-error');
-const textEncoder = new TextEncoder();
-prompt.oninput = () => {
-  const length = textEncoder.encode(prompt.value).length;
-  count.textContent = length + ' / ' + (config.context - 1) + ' bytes';
-  error.hidden = length < config.context;
-  error.textContent = 'Limit the prompt to 39 UTF-8 bytes.';
-  prompt.setAttribute('aria-invalid', String(!error.hidden));
-};
+function validateInputs() {
+  const max = model.config.context - (model.config.bert ? 2 : 1);
+  const inputs = [{ input: prompt, label: model.config.seq2seq ? 'Source text' : 'Input text', count: $('prompt-count'), max }];
+  if (model.config.seq2seq) inputs.push({ input: prefix, label: 'Decoder prefix', count: $('prefix-count'), max: model.config.context - 1 });
+  let invalid = null;
+  for (const field of inputs) {
+    const bytes = textEncoder.encode(field.input.value).length;
+    field.count.textContent = bytes + ' / ' + field.max + ' bytes';
+    field.input.setAttribute('aria-invalid', String(bytes > field.max));
+    if (!invalid && bytes > field.max) invalid = field;
+  }
+  error.hidden = invalid === null;
+  if (invalid) error.textContent = invalid.label + ' accepts up to ' + invalid.max + ' UTF-8 bytes.';
+  return invalid?.input;
+}
+prompt.oninput = prefix.oninput = validateInputs;
 $('run-form').onsubmit = event => {
   event.preventDefault();
-  prompt.oninput();
-  if (!error.hidden) { prompt.focus(); return; }
+  const invalid = validateInputs();
+  if (invalid) { invalid.focus(); return; }
   stop();
-  result = run(prompt.value);
+  result = model.run(prompt.value, prefix.value);
   select(0);
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay();
 };
 const about = $('about');
 $('about-open').onclick = () => about.showModal();
 $('about-close').onclick = () => about.close();
-prompt.oninput();
-select(current);
+loadModel(model);
 
 function paintBlueprint() {
   const canvas = $('hero-art'), ctx = canvas.getContext('2d');
@@ -314,22 +391,26 @@ function paintBlueprint() {
     path([xy(-10, i, 91), xy(10, i, 91)], '#9c72ce24');
     path([xy(i, -10, 91), xy(i, 10, 91)], '#9c72ce24');
   }
-  const levels = [60, 18, -24, -66];
+  const { config, hue } = model;
+  const layerCount = (config.encoderLayers ?? 0) + (config.decoderLayers ?? 0);
+  const levels = Array.from({ length: layerCount }, (_, i) => 42 * ((layerCount - 1) / 2 - i));
+  const topZ = levels.at(-1), bottomZ = levels[0];
   for (const [index, z] of levels.entries()) {
     const corners = [xy(-6, -4, z), xy(6, -4, z), xy(6, 4, z), xy(-6, 4, z)];
     ctx.beginPath();
     corners.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
     ctx.closePath();
     const tint = ctx.createLinearGradient(-130, z + 40, 145, z - 40);
-    tint.addColorStop(0, '#221631');
-    tint.addColorStop(.58, '#432968');
-    tint.addColorStop(1, '#7050a3');
+    const layerHue = config.seq2seq && index < config.encoderLayers ? 195 : hue;
+    tint.addColorStop(0, 'hsl(' + layerHue + ' 38% 13%)');
+    tint.addColorStop(.58, 'hsl(' + layerHue + ' 44% 28%)');
+    tint.addColorStop(1, 'hsl(' + layerHue + ' 44% 49%)');
     ctx.fillStyle = tint;
     ctx.fill();
     ctx.save();
     ctx.shadowColor = '#ad76fc';
-    ctx.shadowBlur = index === 3 ? 13 : 6;
-    path([...corners, corners[0]], index === 3 ? '#d1a8fe' : '#9064c5', 1.15);
+    ctx.shadowBlur = index === layerCount - 1 ? 13 : 6;
+    path([...corners, corners[0]], index === layerCount - 1 ? '#d1a8fe' : '#9064c5', 1.15);
     ctx.restore();
     path([corners[0], corners[1], corners[2]], '#b18bdd', .75);
     for (let i = -5; i <= 5; i++) path([xy(i, -4, z), xy(i, 4, z)], '#bf96f849', .58);
@@ -343,16 +424,16 @@ function paintBlueprint() {
     }
   }
   ctx.setLineDash([3, 4]);
-  for (const [x, y] of [[-6,-4],[6,-4],[6,4],[-6,4]]) path([xy(x,y,-66), xy(x,y,65)], '#ae84e69b', .75);
+  for (const [x, y] of [[-6,-4],[6,-4],[6,4],[-6,4]]) path([xy(x,y,topZ), xy(x,y,bottomZ)], '#ae84e69b', .75);
   path([[-185,-88],[-141,-88],[-92,-67]], '#ac88da9a');
   path([[134,21],[169,30],[204,30]], '#ac88da9a');
   ctx.setLineDash([]);
   ctx.font = '10px IBM Plex Mono, monospace';
   ctx.fillStyle = '#c9a6eb';
   if (w > 620) {
-    ctx.fillText('DECODER STACK', -272, -85);
+    ctx.fillText(config.seq2seq ? 'ENCODER / DECODER' : config.encoderLayers ? 'ENCODER STACK' : 'DECODER STACK', -272, -85);
     ctx.fillText('HIDDEN STATE', 166, 43);
-    ctx.fillText('D = 64', -209, 89);
+    ctx.fillText('D = ' + config.dimension, -209, 89);
     path([[-208, 97],[-160, 97],[-139, 84]], '#ac88da65', .75);
   }
 }

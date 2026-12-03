@@ -1,30 +1,40 @@
 # Tensor Atlas
 
-Tensor Atlas is an interactive model architecture explorer. The first model is a miniature Llama decoder. Enter a prompt, run a forward pass, and scrub through the operations that produced its next-token distribution.
+[Open the explorer](https://ccs96307.github.io/tensor-atlas/)
+
+Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start with the original Transformer as a baseline, then compare how different architecture families handle input, positions, attention, and output.
+
+| Architecture | Family | What to inspect |
+| --- | --- | --- |
+| [Transformer](https://ccs96307.github.io/tensor-atlas/?model=transformer) | Encoder–decoder | Sinusoidal positions, post-LayerNorm, and encoder memory feeding cross-attention |
+| [Llama](https://ccs96307.github.io/tensor-atlas/?model=llama) | Dense decoder | RMSNorm, RoPE, grouped-query attention, and SwiGLU |
+| [GPT-2](https://ccs96307.github.io/tensor-atlas/?model=gpt2) | Dense decoder | Learned absolute positions, causal self-attention, and GELU |
+| [BERT](https://ccs96307.github.io/tensor-atlas/?model=bert) | Encoder only | Bidirectional self-attention and contextual hidden states |
+| [T5](https://ccs96307.github.io/tensor-atlas/?model=t5) | Encoder–decoder | Bucketed relative position bias and cross-attention |
+| [Mixtral](https://ccs96307.github.io/tensor-atlas/?model=mixtral) | Sparse MoE decoder | Per-token expert selection, routing weights, and combined expert output |
+
+Click **Run forward pass** to recompute the trace, then use the timeline or click an operation. The original Transformer and T5 have independent source text and decoder-prefix inputs. BERT exposes contextual vectors. Models with language-model heads expose next-token probabilities.
 
 ## Run locally
 
-Requires Python 3 for the static server. From the project directory:
+From the project directory, start a static server:
 
 ```sh
 python3 -m http.server 8000 --directory dist
 ```
 
-Open http://localhost:8000. No model download or backend is required. The static site can also be served from a GitHub Pages subpath.
+Open http://localhost:8000. No dependencies or model downloads are required.
 
-## What this version runs
+## How the demos run
 
-The browser executes a small JavaScript implementation of the Llama decoder using deterministic random weights, a UTF-8 byte tokenizer and a 40-position context including the beginning-of-sequence token. The trace contains runtime values for RMSNorm, Q/K/V projections, RoPE, causal grouped-query attention, the two residual additions, SwiGLU and the language model head. Output probabilities illustrate the computation.
+The miniature models use deterministic random weights and a UTF-8 byte tokenizer. Tensor values, attention probabilities, and expert selections come from each browser forward pass. These are educational implementations with reduced dimensions and layer counts. They omit trained checkpoints and the production tokenizers, inference kernels, and caching. The inspector points to the original Transformer paper or the corresponding Hugging Face Transformers v4.53.3 implementation.
 
-Inspector source links refer to the corresponding operations in [Hugging Face Transformers v4.53.3](https://github.com/huggingface/transformers/blob/v4.53.3/src/transformers/models/llama/modeling_llama.py). Trained weights, the Llama tokenizer and KV-cache decoding are outside the current release.
+## Add an architecture
 
-## Source layout
-
-- `dist/llama.mjs` implements the tokenizer and numerical forward pass. The runner returns token IDs, ranked next-token probabilities and a trace keyed by operation ID.
-- `dist/app.mjs` describes the model hierarchy and maps operation IDs to visual nodes, inspector views and reference source lines.
-- `dist/index.html` and `dist/style.css` define the explorer layout.
-
-When adding an architecture, keep the operation IDs consistent between the runner and diagram. Each trace entry carries its tensor dimensions and rows. It can also carry named tensor variants such as Q/K/V or attention heads. The explorer currently selects a single Llama architecture. A second model will need its own runner and operation catalog.
+- Register the model, family, and reference in `dist/models.mjs`. Assign each trace step a stable operation ID and a visible group.
+- Reuse the numerical operations in `dist/transformer.mjs` where they match the architecture. The Llama demo retains its original runner in `dist/llama.mjs`.
+- The runner returns token IDs and a trace keyed by operation ID. Entries carry rows and tensor shapes, with optional attention heads, variants, or expert selections.
+- Run `node --test` to check model coverage, causal and bidirectional attention, cross-attention, and expert routing.
 
 ## License
 
