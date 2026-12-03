@@ -1,6 +1,7 @@
+import { mountArchitectureIndex } from './architecture-index.mjs';
 import { models } from './models.mjs';
 import { modelTopology } from './model-map.mjs';
-import { browserRuntime, maxTraceBytes, pytorchRuntime, restoreSnapshot, traceSnapshot } from './trace.mjs';
+import { browserRuntime, maxTraceBytes, pytorchAdapters, restoreSnapshot, traceSnapshot } from './trace.mjs';
 import { displayToken } from './transformer.mjs';
 
 const icons = {
@@ -30,8 +31,9 @@ const selectedStep = () => model.steps[current];
 const selectedGroup = () => model.groups.find(group => group.key === selectedStep().group);
 const isLayer = group => typeof group.index === 'number';
 const map = $('model-map');
-const isPyTorch = () => importedSnapshot?.runtime.kind === pytorchRuntime;
-const isExample = () => isPyTorch() && new URL(location.href).searchParams.get('example') === 'llama-pytorch';
+const activeAdapter = () => pytorchAdapters[model.id];
+const isPyTorch = () => Boolean(importedSnapshot && activeAdapter()?.kind === importedSnapshot.runtime.kind);
+const isExample = () => isPyTorch() && new URL(location.href).searchParams.get('example') === activeAdapter().example;
 
 for (const entry of models) {
   const link = create('a', 'model-link');
@@ -86,6 +88,8 @@ function loadModel(entry, imported = null) {
   reference.href = model.reference;
   reference.setAttribute('aria-label', model.title + ' architecture reference');
   $('runtime-name').textContent = 'Mini ' + model.title;
+  const exampleModel = activeAdapter() ? model.id : 'llama';
+  $('pytorch-example').href = '?model=' + exampleModel + '&example=' + pytorchAdapters[exampleModel].example + '#explorer';
   $('model-specs').replaceChildren(...[
     [config.encoderLayers, 'Encoder layers'],
     [config.decoderLayers, 'Decoder layers'],
@@ -110,7 +114,7 @@ function loadModel(entry, imported = null) {
     runInputs = restored.inputs;
     importedSnapshot = snapshot;
     $('trace-error').hidden = true;
-    $('runtime-name').textContent = isPyTorch() ? 'Captured Llama trace' : 'Imported ' + model.title + ' trace';
+    $('runtime-name').textContent = isPyTorch() ? 'Captured ' + model.title + ' trace' : 'Imported ' + model.title + ' trace';
   } else if (invalid) {
     runForward('Hello, world!', 'Hi');
     error.textContent += ' The explorer is showing the sample trace.';
@@ -418,8 +422,8 @@ function drawInspector() {
   if (isPyTorch()) {
     const line = selected.capture.line;
     source.append(create('div', 'micro', 'CAPTURED PYTORCH TENSOR'));
-    if (line) source.append(sourceLink('Executed modeling_llama.py · L' + line, model.reference + '#L' + line, 'upstream-source'));
-    else source.append(create('p', 'provenance-copy', 'Input tensor passed to LlamaForCausalLM.forward.'));
+    if (line) source.append(sourceLink('Executed modeling_' + model.id + '.py · L' + line, model.reference + '#L' + line, 'upstream-source'));
+    else source.append(create('p', 'provenance-copy', 'Input tensor passed to ' + activeAdapter().className + '.forward.'));
   } else {
     source.append(create('div', 'micro', importedSnapshot ? 'IMPORTED TRACE · TENSOR PROVENANCE' : 'LIVE RUN · TENSOR PROVENANCE'));
     source.append(create('p', 'provenance-copy', browserRuntime.engine + ' · ' + browserRuntime.weights + ' weights · ' + browserRuntime.tokenizer));
@@ -482,7 +486,7 @@ function updateStepLink() {
   const step = selectedStep();
   const url = new URL(location.pathname, location.origin);
   url.searchParams.set('model', model.id);
-  if (isExample()) url.searchParams.set('example', 'llama-pytorch');
+  if (isExample()) url.searchParams.set('example', activeAdapter().example);
   url.searchParams.set('step', step.id);
   const selected = result.trace[step.id].variants?.[variant];
   if (selected) url.searchParams.set('tensor', selected.label);
@@ -554,9 +558,11 @@ traceFile.onchange = async () => {
 
 async function loadPyTorchExample() {
   const requested = location.href;
-  if (new URL(requested).searchParams.get('example') !== 'llama-pytorch') return;
+  const example = new URL(requested).searchParams.get('example');
+  const adapter = Object.values(pytorchAdapters).find(entry => entry.example === example);
+  if (!adapter) return;
   try {
-    const response = await fetch(new URL('./llama-pytorch-example.json', import.meta.url));
+    const response = await fetch(new URL('./' + adapter.example + '-example.json', import.meta.url));
     if (!response.ok) throw new Error('The bundled PyTorch example could not be loaded.');
     const snapshot = await response.json();
     if (location.href === requested) showImportedTrace(snapshot, false);
@@ -621,6 +627,7 @@ $('about-open').onclick = () => about.showModal();
 $('about-close').onclick = () => about.close();
 loadModel(model);
 loadPyTorchExample();
+mountArchitectureIndex();
 
 function paintBlueprint() {
   const canvas = $('hero-art'), ctx = canvas.getContext('2d');

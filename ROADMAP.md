@@ -57,7 +57,9 @@ Exit criterion. A reader can compare two architectures or inputs and explain a c
 Exit criterion. Contributors can add a verified model without editing the explorer shell, and readers can see the coverage of each entry.
 
 - [ ] Separate reusable operations, model adapters, topology, and presentation metadata. Document a small adapter interface and provide a contributor example.
-- [ ] Add a compatibility matrix by model family, Hugging Face class and release, runtime, supported operations, and trace fidelity.
+- [x] Index the registered model types in a pinned Hugging Face release with source links and Tensor Atlas support labels.
+- [x] Add a second pinned PyTorch capture adapter for GPT-2 and verify it against the uninstrumented upstream model.
+- [ ] Extend the release index into a compatibility matrix for individual operations, configurations, runtimes, and trace fidelity.
 - [ ] Add dense decoder variants such as Mistral, Gemma, and Qwen. Prioritize architectural features distinct from the existing examples.
 - [ ] Add an additional sparse architecture with distinct routing, plus a long-context variant with sliding-window or sparse attention.
 - [ ] Add encoder-only task heads and encoder–decoder variants such as BART.

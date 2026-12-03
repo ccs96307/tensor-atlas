@@ -228,3 +228,29 @@ dialog p{color:#c9bcd9;line-height:1.52}
 .captured-run button:hover{border-color:#a7ead4}
 .capture-layout{font:.67rem/1.4 var(--mono);color:#b7a9c8;margin:0 0 7px}
 @media(max-width:580px){.captured-run{flex-direction:column;align-items:flex-start}}
+
+.architecture-index{margin:0 0 17px;border:1px solid #3b3050;border-radius:9px;background:#171223}
+.architecture-index summary{display:list-item;cursor:pointer;padding:12px 15px;color:#e8d7fa}
+.architecture-index summary::marker{color:#bb9ce8}
+.architecture-index summary span{margin-left:5px;display:inline-flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.architecture-index summary strong{font:700 .91rem var(--display)}
+.architecture-index summary small{font:.73rem var(--sans);color:#b7a8ce}
+.architecture-index-body{padding:11px 14px 14px;border-top:1px solid #342940}
+.architecture-filters{display:grid;grid-template-columns:2fr 1fr 1fr;gap:11px}
+.architecture-filters label{font:500 .72rem var(--mono);color:#bca8d4;display:grid;gap:5px}
+.architecture-filters :is(input,select){background:#110e1a;border:1px solid #453859;border-radius:5px;color:#ede0ff;padding:8px 9px;width:100%;font:.85rem var(--sans)}
+.architecture-filters select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,#bfa7de 50%),linear-gradient(135deg,#bfa7de 50%,transparent 50%);background-position:calc(100% - 13px) 50%,calc(100% - 8px) 50%;background-size:5px 5px;background-repeat:no-repeat;padding-right:23px}
+#architecture-summary{font:.72rem var(--mono);color:#b4a6c5;margin:12px 0 8px}
+.architecture-results{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.architecture-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.9fr);gap:7px;padding:9px 10px;border:1px solid #332840;border-radius:6px;background:#14101e;align-items:start}
+.architecture-identity,.architecture-detail{min-width:0;overflow-wrap:anywhere}
+.architecture-identity strong{font:700 .89rem var(--display);color:#eee4fb}
+.architecture-row small{display:block;margin-top:3px;color:#b1a3c3;font:.68rem var(--mono)}
+.coverage-badge{display:inline-block;color:#bfb2d4;font:.66rem var(--mono);padding:3px 5px;border-radius:4px;background:#251e31}
+.coverage-badge.pytorch{color:#a3e7d5;background:#1c382f}
+.coverage-badge.browser{color:#dbc3ff;background:#34224c}
+.architecture-links{grid-column:1 / -1;display:flex;gap:11px;flex-wrap:wrap;font:.7rem var(--mono)}
+.architecture-links a:hover{text-decoration:underline}
+.architecture-pages{display:flex;gap:7px;margin-top:9px}
+.architecture-pages button{border:1px solid #4b3b60;background:#20172c;border-radius:5px;color:#e1ccf7;padding:6px 8px;font:.7rem var(--mono)}
+@media(max-width:620px){.architecture-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.architecture-filters label:first-child{grid-column:1/-1}.architecture-results{grid-template-columns:minmax(0,1fr)}.architecture-index summary span{gap:4px;display:inline-grid}}

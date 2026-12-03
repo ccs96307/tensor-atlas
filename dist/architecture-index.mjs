@@ -1,0 +1,130 @@
+import { models } from './models.mjs';
+import { pytorchAdapters } from './trace.mjs';
+
+const browserModels = new Set(models.map(model => model.id));
+const filters = {
+  'Text': /causal lm|masked lm|text encoding|sequence classification|token classification|multiple choice|^question answering|next sentence/,
+  'Vision': /image|segmentation|video classification|object detection|depth|backbone|mask generation|keypoint|pose|normal estimation|pointmap/,
+  'Audio & speech': /audio|speech|ctc|rnnt|tdt|spectrogram|waveform/,
+  'Multimodal': /multimodal|image text|visual question|document question|text recognition|retrieval/,
+  'Time series': /time series|decision/,
+};
+
+export const coverage = modelId => pytorchAdapters[modelId]?.kind ? 'pytorch' : browserModels.has(modelId) ? 'browser' : 'index';
+
+export function taskFamilies(entry) {
+  const groups = Object.entries(filters).filter(([, expression]) => entry.tasks.some(task => expression.test(task))).map(([group]) => group);
+  return groups.length ? groups : ['Other or unclassified'];
+}
+
+export function filterIndex(entries, { query = '', status = 'all', family = 'all' } = {}) {
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  return entries.filter(entry => {
+    if (status !== 'all' && coverage(entry.id) !== status) return false;
+    if (family !== 'all' && !taskFamilies(entry).includes(family)) return false;
+    if (!terms.length) return true;
+    const text = [entry.id, entry.config, ...entry.classes, ...entry.tasks].join(' ').toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+}
+
+const labels = { pytorch: 'PyTorch trace', browser: 'Browser demo', index: 'Catalog only' };
+const pageSize = 24;
+
+function element(tag, className, content) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (content) node.textContent = content;
+  return node;
+}
+
+function link(label, href, external = false) {
+  const anchor = element('a', '', label);
+  anchor.href = href;
+  if (external) {
+    anchor.target = '_blank';
+    anchor.rel = 'noreferrer';
+  }
+  return anchor;
+}
+
+export function mountArchitectureIndex() {
+  const panel = document.getElementById('architecture-index');
+  const query = document.getElementById('architecture-search');
+  const status = document.getElementById('architecture-status');
+  const family = document.getElementById('architecture-family');
+  const summary = document.getElementById('architecture-summary');
+  const pagination = document.getElementById('architecture-pages');
+  const previous = document.getElementById('architecture-prev');
+  const next = document.getElementById('architecture-next');
+  const list = document.getElementById('architecture-results');
+  const counter = document.getElementById('architecture-counter');
+  const form = document.getElementById('architecture-filters');
+  let index;
+  let loading = false;
+  let page = 0;
+
+  Object.keys(filters).concat('Other or unclassified').forEach(group => {
+    const option = element('option', '', group);
+    option.value = group;
+    family.append(option);
+  });
+
+  function render() {
+    if (!index) return;
+    const filtered = filterIndex(index.entries, { query: query.value, status: status.value, family: family.value });
+    const start = page * pageSize;
+    const end = Math.min(start + pageSize, filtered.length);
+    summary.textContent = filtered.length
+      ? (start + 1) + '–' + end + ' of ' + filtered.length + ' matching model types'
+      : 'No model types match these filters.';
+    previous.disabled = page === 0;
+    next.disabled = end >= filtered.length;
+    pagination.hidden = filtered.length <= pageSize;
+    const sourceBase = 'https://github.com/huggingface/transformers/blob/' + index.commit + '/';
+    list.replaceChildren(...filtered.slice(start, end).map(entry => {
+      const state = coverage(entry.id);
+      const row = element('li', 'architecture-row');
+      const identity = element('div', 'architecture-identity');
+      identity.append(element('strong', '', entry.id), element('small', '', entry.config));
+      const detail = element('div', 'architecture-detail');
+      detail.append(element('span', 'coverage-badge ' + state, labels[state]),
+        element('small', '', entry.classes.join(' · ') || (entry.tasks.length ? 'Task mappings' : 'Config registration')));
+      const actions = element('div', 'architecture-links');
+      actions.append(link('Source', sourceBase + entry.source, true));
+      if (state !== 'index') actions.append(link('Browser demo', '?model=' + entry.id + '#explorer'));
+      if (state === 'pytorch') actions.append(link('Replay trace', '?model=' + entry.id + '&example=' + pytorchAdapters[entry.id].example + '#explorer'));
+      row.append(identity, detail, actions);
+      return row;
+    }));
+  }
+
+  const reset = () => { page = 0; render(); };
+  form.onsubmit = event => { event.preventDefault(); reset(); };
+  query.oninput = status.onchange = family.onchange = reset;
+  previous.onclick = () => { page--; render(); };
+  next.onclick = () => { page++; render(); };
+  async function load() {
+    if (!panel.open || index || loading) return;
+    loading = true;
+    summary.textContent = 'Loading model types…';
+    try {
+      const response = await fetch(new URL('./hf-architecture-index.json', import.meta.url));
+      if (!response.ok) throw new Error('Index unavailable');
+      index = await response.json();
+      const recorded = index.entries.filter(entry => coverage(entry.id) === 'pytorch').length;
+      const runnable = index.entries.filter(entry => coverage(entry.id) !== 'index').length;
+      counter.textContent = index.version + ' · ' + index.entries.length + ' model types · ' + runnable + ' browser demos · ' + recorded + ' PyTorch traces';
+      form.hidden = false;
+      render();
+    } catch {
+      summary.textContent = 'The architecture index could not load. Close and reopen it to retry.';
+      index = undefined;
+    } finally {
+      loading = false;
+    }
+  }
+  panel.addEventListener('toggle', load);
+  if (location.hash === '#architecture-index') panel.open = true;
+  load();
+}

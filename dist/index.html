@@ -35,6 +35,19 @@
       <div class="catalog-heading"><h2 id="catalog-title">Transformer families</h2><span>CHOOSE AN ARCHITECTURE</span></div>
       <div id="model-catalog" class="model-catalog"></div>
     </section>
+    <details class="architecture-index" id="architecture-index">
+      <summary><span><strong>Hugging Face architecture index</strong><small id="architecture-counter">Browse the release catalog and see what runs in Tensor Atlas</small></span></summary>
+      <div class="architecture-index-body">
+        <form id="architecture-filters" class="architecture-filters" hidden>
+          <label>Search<input id="architecture-search" type="search" placeholder="Model type, config, or task"></label>
+          <label>Tensor Atlas support<select id="architecture-status"><option value="all">All statuses</option><option value="pytorch">PyTorch trace</option><option value="browser">Browser demo only</option><option value="index">Catalog only</option></select></label>
+          <label>Upstream task family<select id="architecture-family"><option value="all">All task families</option></select></label>
+        </form>
+        <p id="architecture-summary" role="status"></p>
+        <ul id="architecture-results" class="architecture-results" aria-label="Hugging Face model types"></ul>
+        <div id="architecture-pages" class="architecture-pages" hidden><button type="button" id="architecture-prev">Previous page</button><button type="button" id="architecture-next">Next page</button></div>
+      </div>
+    </details>
     <section id="explorer" class="explorer" aria-label="Transformer explorer">
       <form class="runbar" id="run-form">
         <div class="prompt-fields">
@@ -71,7 +84,7 @@
             <button id="copy-step" type="button">Copy link</button>
             <button id="export-trace" type="button">Export trace</button>
             <button id="import-trace" type="button">Import trace</button>
-            <a href="?model=llama&amp;example=llama-pytorch#explorer">PyTorch example</a>
+            <a id="pytorch-example" href="?model=llama&amp;example=llama-pytorch#explorer">PyTorch example</a>
             <input id="trace-file" type="file" accept=".json,application/json" hidden>
           </div>
           <p id="inspector-status" class="sr-only" role="status"></p>
@@ -82,7 +95,7 @@
       <footer><span>Tensor Atlas</span><span>Transformer architectures · Browser and PyTorch traces</span></footer>
     </section>
   </main>
-  <dialog id="about"><div class="dialog-heading"><h2>About this explorer</h2><button type="button" id="about-close" aria-label="Close" data-icon="close"></button></div><p>Tensor Atlas shows how the original Transformer and related architecture families process data, one operation at a time.</p><p>These miniature browser models use deterministic random weights and UTF-8 byte tokenization. The tensor values come from each live forward pass. Output scores illustrate the calculation. Import trace opens browser snapshots and captures from the pinned PyTorch Llama adapter. Step links reopen sample data or the built-in PyTorch example. Trace exports include the executed inputs.</p><p><a href="https://github.com/ccs96307/tensor-atlas" target="_blank" rel="noreferrer">Browse the Tensor Atlas repository</a></p></dialog>
+  <dialog id="about"><div class="dialog-heading"><h2>About this explorer</h2><button type="button" id="about-close" aria-label="Close" data-icon="close"></button></div><p>Tensor Atlas shows how the original Transformer and related architecture families process data, one operation at a time.</p><p>These miniature browser models use deterministic random weights and UTF-8 byte tokenization. The tensor values come from each live forward pass. Output scores illustrate the calculation. Import trace opens browser snapshots and captures from the pinned Llama and GPT-2 PyTorch adapters. Step links reopen sample data or the built-in PyTorch example. Trace exports include the executed inputs.</p><p><a href="https://github.com/ccs96307/tensor-atlas" target="_blank" rel="noreferrer">Browse the Tensor Atlas repository</a></p></dialog>
   <script type="module" src="./app.mjs"></script>
 </body>
 </html>

@@ -29,9 +29,15 @@ Open http://localhost:8000. No dependencies or model downloads are required.
 
 The miniature browser models use deterministic random weights and a UTF-8 byte tokenizer. Tensor values, attention probabilities, and expert selections come from each browser forward pass. These are educational implementations with reduced dimensions and layer counts. They omit trained checkpoints and the production tokenizers, inference kernels, and caching. The inspector points to the original Transformer paper or the corresponding Hugging Face Transformers v4.53.3 implementation.
 
-## Capture an upstream Llama forward pass
+## Hugging Face architecture index
 
-Open the [bundled PyTorch example](https://ccs96307.github.io/tensor-atlas/?model=llama&example=llama-pytorch#explorer) to replay a recorded run. To record your own prompt, create a Python 3.12 environment and install the pinned dependencies. For a Linux CPU environment, use:
+[Browse the architecture index](https://ccs96307.github.io/tensor-atlas/#architecture-index). The index tracks the 831 `model_type` entries registered by Transformers v5.25.1, including aliases and component configurations, and links to the pinned upstream source. Search by model type, config, class, or task. Entries show whether Tensor Atlas supports a PyTorch trace, a browser demo, or source browsing. The 2017 Transformer baseline is hosted separately in the explorer.
+
+Regenerate the index with `python3 scripts/build_hf_index.py --tag v5.25.1`. The generator reads the upstream AutoConfig and PyTorch model mappings and the release's Git tree. It neither installs the indexed version nor executes model code during indexing.
+
+## Capture an upstream forward pass
+
+Open a bundled PyTorch trace to replay a recorded run. [Llama](https://ccs96307.github.io/tensor-atlas/?model=llama&example=llama-pytorch#explorer) · [GPT-2](https://ccs96307.github.io/tensor-atlas/?model=gpt2&example=gpt2-pytorch#explorer) To record your own prompt, create a Python 3.12 environment and install the pinned dependencies. For a Linux CPU environment, use:
 
 ```sh
 python3.12 -m venv .venv
@@ -39,17 +45,19 @@ python3.12 -m venv .venv
 python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -r capture/requirements.txt
 python capture/llama_trace.py --prompt "Hello, Llama!" --output llama-trace.json
+python capture/gpt2_trace.py --prompt "Hello, GPT-2!" --output gpt2-trace.json
 ```
 
 On GitHub Pages, choose **Import trace**, select `llama-trace.json`, and click **Replay PyTorch trace**. The page replays captured values locally. **Return to browser demo** switches to the JavaScript implementation.
 
-The capture tool verifies the SHA-256 of the installed Hugging Face `modeling_llama.py` against v4.53.3 and calls the upstream `LlamaForCausalLM` once. Hooks record module tensors, and scoped Python tracing observes Q/K/V immediately before and after the upstream RoPE operation. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
+Both capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
 
-The 4-layer model uses seeded random parameters, CPU eager attention, and UTF-8 byte IDs. No checkpoint download is required. Up to 39 UTF-8 bytes are accepted. For verification and fixture regeneration:
+The 4-layer Llama and 3-layer GPT-2 configurations use seeded random parameters, CPU eager attention, and UTF-8 byte IDs. No checkpoint download is required. Up to 39 UTF-8 bytes are accepted. For verification and fixture regeneration:
 
 ```sh
 python -m unittest discover -s capture
 python capture/llama_trace.py --output dist/llama-pytorch-example.json
+python capture/gpt2_trace.py --output dist/gpt2-pytorch-example.json
 node --test
 ```
 
