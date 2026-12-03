@@ -1,5 +1,15 @@
 export function modelTopology(model) {
   const keys = model.groups.map(group => group.key);
+  if (model.config.multimodal) {
+    return {
+      lanes: [
+        { label: 'Vision path', keys: ['image', 'v1', 'v2', 'projector'] },
+        { label: 'Text path', keys: ['text'] },
+        { label: 'Fused sequence', keys: ['fusion', 'd1', 'd2', 'output'] },
+      ],
+      connection: null,
+    };
+  }
   if (!model.config.seq2seq) {
     return { lanes: [{ label: model.config.bert ? 'Encoder path' : 'Decoder path', keys }], connection: null };
   }

@@ -8,10 +8,11 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | --- | --- | --- |
 | [Qwen2 / 2.5 text](https://ccs96307.github.io/tensor-atlas/?model=qwen2&example=qwen2-pytorch#explorer) | 20 steps | Biased Q/K/V projections, rotary embedding, grouped-query attention |
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
+| [Kimi K2.5 image + text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-pytorch#explorer) | 25 steps | Vision attention, 2 × 2 patch merge, image–text fusion, MLA and MoE |
 | [Kimi K2 text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k2&example=kimi_k2-pytorch#explorer) | 22 steps | Compressed KV, multi-head latent attention, routed and shared experts |
 | [GLM-4](https://ccs96307.github.io/tensor-atlas/?model=glm&example=glm-pytorch#explorer) | 20 steps | Partial rotary embedding and grouped-query attention |
 
-These traces use recorded upstream PyTorch executions on miniature random-weight configurations. Kimi K2 covers its text decoder using Transformers' DeepSeek-V3 implementation. The multimodal Kimi K2.5 components are tracked separately in the index. The CLM filter selects the upstream causal language modeling task.
+These traces use recorded upstream PyTorch executions on miniature random-weight configurations. Kimi K2 covers its text decoder using Transformers' DeepSeek-V3 implementation. The CLM filter selects the upstream causal language modeling task.
 
 | Architecture | Family | What to inspect |
 | --- | --- | --- |
@@ -66,7 +67,7 @@ python capture/family_trace.py glm --prompt "Hello, GLM!" --output glm-trace.jso
 
 On GitHub Pages, choose **Import trace**, select `llama-trace.json`, and click **Replay PyTorch trace**. The page replays captured values locally. **Return to browser demo** switches to the JavaScript implementation.
 
-The capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
+The text-only capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
 
 BERT captures its encoder output and both directions of attention. T5 accepts independent source text and decoder prefixes, shows the unmasked learned position bias reused within each stack, and preserves the rectangular cross-attention matrix. Mixtral records the selected experts and their normalized coefficients from its router.
 
@@ -78,6 +79,23 @@ python capture/llama_trace.py --output dist/llama-pytorch-example.json
 python capture/gpt2_trace.py --output dist/gpt2-pytorch-example.json
 node --test
 ```
+
+### Capture Kimi K2.5 with your own image
+
+Use a separate Python 3.12 environment for Transformers 5.25.1. The exporter checks the pinned Kimi K2.5 and DeepSeek V3 modeling sources.
+
+```sh
+python3.12 -m venv .venv-kimi-k25
+. .venv-kimi-k25/bin/activate
+python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r capture/requirements-kimi-k25.txt
+python capture/kimi_k25_trace.py --image photo.png --prompt "What is in this image?" --output kimi-k25-trace.json
+python -m unittest discover -s capture -p test_kimi_k25_trace.py
+```
+
+Open **Import trace**, select the JSON, and use the timeline, arrow buttons, or **Replay PyTorch trace**. The trace includes the resized 16 × 16 RGB image and the tensor samples. Keep that in mind if you share a trace. Use the model map to follow both paths into fusion, and select a heatmap cell to read the captured value. The exporter accepts one image and up to 35 UTF-8 prompt bytes. It uses a reduced configuration with seeded random weights and captures image + text prefill. The rendered top-five tokens demonstrate vocabulary projection. Video and generation with KV cache remain on the roadmap.
+
+Omit `--image` to use the built-in image. Run `python capture/kimi_k25_trace.py --output dist/kimi_k25-pytorch-example.json` to regenerate the example.
 
 ## Add an architecture
 

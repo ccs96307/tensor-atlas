@@ -1,3 +1,4 @@
+import { imageToken, kimiSources } from './kimi-k25.mjs';
 import { mountArchitectureIndex } from './architecture-index.mjs';
 import { models } from './models.mjs';
 import { modelTopology } from './model-map.mjs';
@@ -24,7 +25,7 @@ const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
 function initialModel() {
   const id = new URL(location.href).searchParams.get('model');
-  const alias = { qwen: 'qwen3', kimi: 'kimi_k2', 'glm-4': 'glm' };
+  const alias = { qwen: 'qwen3', kimi: 'kimi_k2', 'glm-4': 'glm', 'kimi-k2.5': 'kimi_k25' };
   return models.find(entry => entry.id === (Object.hasOwn(alias, id) ? alias[id] : id)) ?? models[0];
 }
 let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null;
@@ -35,6 +36,7 @@ const selectedStep = () => model.steps[current];
 const selectedGroup = () => model.groups.find(group => group.key === selectedStep().group);
 const isLayer = group => typeof group.index === 'number';
 const map = $('model-map');
+const shownToken = id => model.config.multimodal && id === imageToken ? '⟨IMAGE⟩' : displayToken(id);
 const activeAdapter = () => pytorchAdapters[model.id];
 const isPyTorch = () => Boolean(importedSnapshot && activeAdapter()?.kind === importedSnapshot.runtime.kind);
 const isExample = () => isPyTorch() && new URL(location.href).searchParams.get('example') === activeAdapter().example;
@@ -95,7 +97,7 @@ function loadModel(entry, imported = null) {
   const exampleModel = activeAdapter() ? model.id : 'llama';
   $('pytorch-example').href = '?model=' + exampleModel + '&example=' + pytorchAdapters[exampleModel].example + '#explorer';
   $('model-specs').replaceChildren(...[
-    [config.encoderLayers, 'Encoder layers'],
+    [config.encoderLayers, config.multimodal ? 'Vision blocks' : 'Encoder layers'],
     [config.decoderLayers, 'Decoder layers'],
     [config.heads, 'Query heads'],
     [config.kvHeads !== config.heads ? config.kvHeads : 0, 'KV heads'],
@@ -114,7 +116,7 @@ function loadModel(entry, imported = null) {
   const invalid = validateInputs();
   if (imported) {
     const { restored, snapshot } = imported;
-    result = { ids: restored.ids, trace: restored.trace, top: restored.top.map(token => ({ ...token, label: displayToken(token.id) })) };
+    result = { ids: restored.ids, trace: restored.trace, top: restored.top.map(token => ({ ...token, label: shownToken(token.id) })) };
     runInputs = restored.inputs;
     importedSnapshot = snapshot;
     $('trace-error').hidden = true;
@@ -134,7 +136,7 @@ function loadModel(entry, imported = null) {
   const initialStep = isPyTorch() && !model.captureOnly ? 0 : defaultStep;
   const linkedVariant = params.get('tensor');
   select(linkedStep < 0 ? initialStep : linkedStep, linkedVariant);
-  setFlowView(linkedStep < 0 && !isPyTorch() ? 'map' : 'operations');
+  setFlowView(linkedStep < 0 && (!isPyTorch() || config.multimodal) ? 'map' : 'operations');
   paintBlueprint();
 }
 
@@ -195,8 +197,10 @@ function drawModelMap() {
   map.replaceChildren();
   const paths = create('div', 'map-paths');
   paths.classList.toggle('paired', Boolean(topology.connection));
+  paths.classList.toggle('multimodal-paths', Boolean(model.config.multimodal));
   for (const lane of topology.lanes) {
     const path = create('section', 'map-path');
+    if (model.config.multimodal && lane.keys[0] === 'fusion') path.classList.add('map-fused');
     path.append(create('h3', 'map-heading', lane.label));
     const nodes = create('div', 'map-nodes');
     lane.keys.forEach((key, index) => {
@@ -261,7 +265,12 @@ function drawFlow() {
     diagram.dataset.group = String(group.key);
     const before = document.createElement('p');
     before.className = 'flow-caption';
-    before.textContent = group.key === 'input' ? 'INPUT TEXT' : group.key === 'decoder-input' ? 'DECODER PREFIX' : group.key === 'output' ? 'FINAL HIDDEN STATE' : 'INPUT HIDDEN STATE';
+    const multimodalBefore = {
+      text: 'PROMPT + IMAGE PLACEHOLDERS', image: 'INPUT IMAGE', v1: 'PATCH EMBEDDINGS',
+      v2: 'CONTEXTUALIZED PATCHES', projector: 'VISION HIDDEN STATE', fusion: 'TEXT EMBEDDINGS + PROJECTED FEATURES',
+      d1: 'FUSED SEQUENCE',
+    };
+    before.textContent = (model.config.multimodal ? multimodalBefore[group.key] : null) ?? (group.key === 'input' ? 'INPUT TEXT' : group.key === 'decoder-input' ? 'DECODER PREFIX' : group.key === 'output' ? 'FINAL HIDDEN STATE' : 'INPUT HIDDEN STATE');
     diagram.append(before);
     const column = document.createElement('div');
     column.className = 'flow-group';
@@ -337,6 +346,10 @@ function drawInspector() {
     const layout = selected.layout === 'heads' ? ' · Display rows are tokens, with heads flattened into columns.' : '';
     panel.append(create('p', 'capture-layout', selected.dtype + layout));
   }
+  const highlightPatch = item.id === 'pixels' || item.id === 'image-grid' ? drawInputImage(panel) : null;
+  if (item.id === 'image-mask' || item.id === 'fusion') {
+    panel.append(create('p', 'capture-layout image-slots', 'Rows 1–4 · image positions (zero-based)'));
+  }
   const view = create('div', 'inspector-view');
   const header = create('div', 'visual-head');
   header.append(create('span', 'micro', tensor.attention ? 'ATTENTION MAP' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
@@ -361,15 +374,15 @@ function drawInspector() {
   if (tokens) {
     const tokenList = create('div', 'tokens');
     tokens.forEach(id => {
-      const token = create('span', 'token', displayToken(id));
+      const token = create('span', model.config.multimodal && id === imageToken ? 'token image-token' : 'token', shownToken(id));
       token.title = 'Token ID ' + id;
-      token.setAttribute('aria-label', displayToken(id) + ', ID ' + id);
+      token.setAttribute('aria-label', shownToken(id) + ', ID ' + id);
       tokenList.append(token);
     });
     view.append(tokenList);
   } else {
     const rows = selected.rows;
-    const shownRows = tensor.attention ? rows.length : Math.min(rows.length, 8);
+    const shownRows = (tensor.attention || model.config.multimodal) ? rows.length : Math.min(rows.length, 8);
     const shownCols = tensor.attention ? rows[0].length : Math.min(rows[0].length, 16);
     const limit = tensor.attention ? 1 : Math.max(0.01, ...rows.slice(0, shownRows).flatMap(row => Array.from(row.slice(0, shownCols), Math.abs)));
     const grid = create('div', 'tensor-grid');
@@ -383,16 +396,22 @@ function drawInspector() {
     for (let row = 0; row < shownRows; row++) {
       for (let col = 0; col < shownCols; col++) {
         const value = rows[row][col];
-        const amount = Math.abs(value) / limit;
+        const amount = Math.abs(Number(value)) / limit;
         const masked = tensor.attention && tensor.causal !== false && col > row;
-        const label = '[' + row + ', ' + col + '] = ' + value.toFixed(5) + (masked ? ' (masked)' : '');
+        const label = '[' + row + ', ' + col + '] = ' + (selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value) + (masked ? ' (masked)' : '');
         const cell = create('button', 'tensor-cell');
         cell.type = 'button';
+        if (model.config.multimodal && ['embed', 'image-mask', 'fusion'].includes(item.id) && result.ids[row] === imageToken) {
+          cell.classList.add('image-cell');
+        }
         cell.tabIndex = row === 0 && col === 0 ? 0 : -1;
         cell.title = label;
         cell.setAttribute('aria-label', label);
         cell.style.background = masked ? '#171523' : value < 0 ? 'hsl(218 61% ' + (18 + amount * 58) + '%)' : 'hsl(266 66% ' + (22 + Math.sqrt(amount) * 58) + '%)';
-        cell.onfocus = cell.onpointerenter = cell.onclick = () => { sample.textContent = label; };
+        cell.onfocus = cell.onpointerenter = cell.onclick = () => {
+          sample.textContent = label;
+          if (item.id === 'pixels') highlightPatch(row);
+        };
         cell.onkeydown = event => {
           const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -shownCols, ArrowDown: shownCols }[event.key];
           if (offset === undefined) return;
@@ -429,8 +448,11 @@ function drawInspector() {
   if (isPyTorch()) {
     const line = selected.capture.line;
     source.append(create('div', 'micro', 'CAPTURED PYTORCH TENSOR'));
-    if (line) source.append(sourceLink('Executed modeling_' + (activeAdapter().source ?? model.id) + '.py · L' + line, model.reference + '#L' + line, 'upstream-source'));
-    else source.append(create('p', 'provenance-copy', 'Input tensor passed to ' + activeAdapter().className + '.forward.'));
+    if (line) {
+      const ref = kimiSources[selected.capture.file];
+      const name = ref?.name ?? 'modeling_' + (activeAdapter().source ?? model.id) + '.py';
+      source.append(sourceLink('Executed ' + name + ' · L' + line, (ref?.url ?? model.reference) + '#L' + line, 'upstream-source'));
+    } else source.append(create('p', 'provenance-copy', 'Input tensor passed to ' + activeAdapter().className + '.forward.'));
   } else {
     source.append(create('div', 'micro', importedSnapshot ? 'IMPORTED TRACE · TENSOR PROVENANCE' : 'LIVE RUN · TENSOR PROVENANCE'));
     source.append(create('p', 'provenance-copy', browserRuntime.engine + ' · ' + browserRuntime.weights + ' weights · ' + browserRuntime.tokenizer));
@@ -452,6 +474,37 @@ function drawInspector() {
   panel.append(source);
 }
 
+function drawInputImage(panel) {
+  const { width, height, rgb } = runInputs.image;
+  const frame = create('div', 'image-frame');
+  const canvas = create('canvas', 'recorded-image');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', 'Recorded input image, 16 by 16 pixels');
+  const ctx = canvas.getContext('2d');
+  const image = ctx.createImageData(width, height);
+  for (let i = 0; i < width * height; i++) {
+    image.data.set([rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], 255], i * 4);
+  }
+  ctx.putImageData(image, 0, 0);
+  const overlay = create('div', 'image-patch-focus');
+  overlay.hidden = true;
+  frame.append(canvas, overlay);
+  const meta = create('div');
+  const detail = create('span', '', width + ' × ' + height + ' RGB · 16 patches');
+  meta.append(create('strong', '', 'Recorded image'), detail);
+  const card = create('div', 'image-preview');
+  card.append(frame, meta);
+  panel.append(card);
+  return patch => {
+    overlay.hidden = false;
+    overlay.style.left = (patch % 4) * 25 + '%';
+    overlay.style.top = Math.floor(patch / 4) * 25 + '%';
+    detail.textContent = 'Patch ' + patch + ' · row ' + Math.floor(patch / 4) + ', column ' + (patch % 4);
+  };
+}
+
 function sourceLink(label, href, className) {
   const link = create('a', 'code-line ' + className, label);
   link.href = href;
@@ -466,9 +519,9 @@ function drawRoutes(panel, routes) {
   const list = create('div', 'route-list');
   routes.forEach((experts, position) => {
     const row = create('div', 'route-row');
-    row.append(create('span', 'route-position', pad(position) + ' · ' + displayToken(result.ids[position])));
+    row.append(create('span', 'route-position', pad(position) + ' · ' + shownToken(result.ids[position])));
     experts.forEach(expert => row.append(create('span', 'route-expert',
-      'E' + (expert.id + 1) + ' · ' + (expert.weight * 100).toFixed(1) + '%')));
+      'E' + (expert.id + 1) + ' · ' + (model.config.multimodal ? expert.weight.toFixed(4) + '×' : (expert.weight * 100).toFixed(1) + '%'))));
     list.append(row);
   });
   output.append(list);
@@ -612,7 +665,7 @@ $('next').onclick = () => { stop(); select(current + 1); };
 $('play').onclick = togglePlay;
 timeline.oninput = () => { stop(); select(Number(timeline.value)); };
 function validateInputs() {
-  const max = model.config.context - (model.config.bert ? 2 : 1);
+  const max = model.config.context - (model.config.reservedTokens ?? (model.config.bert ? 2 : 1));
   const inputs = [{ input: prompt, label: model.config.seq2seq ? 'Source text' : 'Input text', count: $('prompt-count'), max }];
   if (model.config.seq2seq) inputs.push({ input: prefix, label: 'Decoder prefix', count: $('prefix-count'), max: model.config.context - 1 });
   let invalid = null;

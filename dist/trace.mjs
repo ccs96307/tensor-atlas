@@ -1,3 +1,4 @@
+import { imageToken, imageTokenCount, kimiAdapter, validKimiImage, validateKimiFusion, validateKimiStep } from './kimi-k25.mjs';
 import { encoderAdapters, encoderCaptureStep } from './encoder-adapters.mjs';
 import { capturedAdapters } from './captured-families.mjs';
 
@@ -11,6 +12,7 @@ export const browserRuntime = Object.freeze({
 export const pytorchRuntime = 'hf-llama-pytorch';
 export const pytorchAdapters = {
   ...capturedAdapters,
+  kimi_k25: kimiAdapter,
   ...encoderAdapters,
   mixtral: {
     kind: 'hf-mixtral-pytorch', example: 'mixtral-pytorch', className: 'MixtralForCausalLM',
@@ -82,14 +84,14 @@ const isCount = (value, max) => Number.isInteger(value) && value > 0 && value <=
 const isToken = id => Number.isInteger(id) && id >= 0 && id <= 260;
 const isProbability = value => Number.isFinite(value) && value >= 0 && value <= 1;
 
-function readView(view) {
+function readView(view, boolean = false) {
   if (!Array.isArray(view?.shape) || view.shape.length === 0 || view.shape.length > 5 ||
       !view.shape.every(axis => isCount(axis, 32768)) ||
       !Array.isArray(view.storedView) || view.storedView.length !== 2 ||
       !view.storedView.every(axis => isCount(axis, 32768))) throw new Error('Invalid tensor dimensions.');
   const [rows, columns] = view.storedView;
   if (!Array.isArray(view.values) || view.values.length !== Math.min(rows, limits.rows) ||
-      !view.values.every(row => Array.isArray(row) && row.length === Math.min(columns, limits.columns) && row.every(Number.isFinite))) {
+      !view.values.every(row => Array.isArray(row) && row.length === Math.min(columns, limits.columns) && row.every(boolean ? value => typeof value === 'boolean' : Number.isFinite))) {
     throw new Error('Invalid tensor sample.');
   }
   if (view.truncated !== (rows > limits.rows || columns > limits.columns)) throw new Error('Invalid tensor truncation metadata.');
@@ -207,7 +209,8 @@ function validateCapturedFamilyStep(expected, raw, tensor, length) {
 function validPyTorchRuntime(runtime, adapter) {
   return runtime.engine === 'PyTorch' &&
     typeof runtime.torchVersion === 'string' && /^2\.7\.1(?:\+[a-z0-9.]{1,24})?$/.test(runtime.torchVersion) &&
-    runtime.transformersVersion === '4.53.3' && runtime.sourceSha256 === adapter.sourceHash &&
+    runtime.transformersVersion === (adapter.transformersVersion ?? '4.53.3') && runtime.sourceSha256 === adapter.sourceHash &&
+    (!adapter.textSourceHash || runtime.textSourceSha256 === adapter.textSourceHash) &&
     runtime.attentionBackend === 'eager' && runtime.device === 'cpu' && runtime.useCache === false &&
     runtime.weights === 'seeded-random' && runtime.tokenizer === 'utf8-bytes' &&
     Number.isInteger(runtime.seed) && runtime.seed >= 0 && runtime.seed <= 2 ** 32 - 1;
@@ -224,8 +227,9 @@ export function restoreSnapshot(models, snapshot) {
   }
   const inputs = snapshot.inputs;
   const encoder = new TextEncoder();
-  const inputLimit = model.config.context - (model.config.bert ? 2 : 1);
+  const inputLimit = model.config.context - (model.config.reservedTokens ?? (model.config.bert ? 2 : 1));
   if (typeof inputs?.source !== 'string' || encoder.encode(inputs.source).length > inputLimit ||
+      (adapter?.multimodal && !validKimiImage(inputs.image)) ||
       (model.config.seq2seq && (typeof inputs.decoderPrefix !== 'string' || encoder.encode(inputs.decoderPrefix).length >= model.config.context))) {
     throw new Error('Invalid trace inputs.');
   }
@@ -236,7 +240,8 @@ export function restoreSnapshot(models, snapshot) {
   const decoderIds = model.config.seq2seq ? [2, ...Array.from(encoder.encode(inputs.decoderPrefix), byte => byte + 3)] : null;
   if (upstream) {
     const expectedIds = model.config.bert ? [259, ...sourceBytes, 260] :
-      model.config.seq2seq ? [...sourceBytes, 1] : [0, ...sourceBytes];
+      model.config.seq2seq ? [...sourceBytes, 1] :
+        [0, ...(adapter.multimodal ? Array(imageTokenCount).fill(imageToken) : []), ...sourceBytes];
     if (JSON.stringify(snapshot.tokens) !== JSON.stringify(expectedIds)) throw new Error('PyTorch input IDs do not match the recorded prompt.');
   }
   if (!Array.isArray(snapshot.steps) || snapshot.steps.length !== model.steps.length) throw new Error('Trace steps do not match this model.');
@@ -245,7 +250,7 @@ export function restoreSnapshot(models, snapshot) {
   for (const [index, step] of snapshot.steps.entries()) {
     const expected = model.steps[index];
     if (step?.id !== expected.id || step.group !== expected.group) throw new Error('Trace steps are missing or out of order.');
-    const tensor = readView(step);
+    const tensor = readView(step, adapter?.multimodal && expected.id === 'image-mask');
     if (step.variants !== undefined) {
       if (!Array.isArray(step.variants) || !isCount(step.variants.length, 8)) throw new Error('Invalid tensor variants.');
       const labels = new Set();
@@ -269,13 +274,14 @@ export function restoreSnapshot(models, snapshot) {
     if (step.routes !== undefined) {
       if (!model.config.experts || !Array.isArray(step.routes) || step.routes.length !== snapshot.tokens.length ||
           !step.routes.every(routes => Array.isArray(routes) && routes.length === 2 && routes.every(
-            expert => Number.isInteger(expert?.id) && expert.id >= 0 && expert.id < model.config.experts && isProbability(expert.weight)))) {
+            expert => Number.isInteger(expert?.id) && expert.id >= 0 && expert.id < model.config.experts && Number.isFinite(expert.weight) && expert.weight >= 0 && expert.weight <= (adapter?.routeScale ?? 1)))) {
         throw new Error('Invalid expert routing data.');
       }
       tensor.routes = step.routes;
     }
     if (upstream) {
-      if (adapter.encoder) {
+      if (adapter.multimodal) validateKimiStep(expected, step, tensor, snapshot.tokens.length);
+      else if (adapter.encoder) {
         const contract = encoderCaptureStep(model, expected, snapshot.tokens.length, decoderIds?.length);
         validateCapturedFamilyStep(contract, step, tensor, snapshot.tokens.length);
       } else if (model.captureOnly) validateCapturedFamilyStep(expected, step, tensor, snapshot.tokens.length);
@@ -289,6 +295,8 @@ export function restoreSnapshot(models, snapshot) {
     }
     trace[expected.id] = tensor;
   }
+
+  if (adapter?.multimodal) validateKimiFusion(trace, inputs.image, snapshot.tokens);
 
   const rankings = snapshot.output?.nextTokens;
   if (!Array.isArray(rankings) || rankings.length !== (model.config.bert ? 0 : 5) ||

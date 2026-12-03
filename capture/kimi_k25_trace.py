@@ -1,0 +1,216 @@
+"""Record one image-and-text forward of the pinned Hugging Face Kimi K2.5 model."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from PIL import Image
+import torch
+from transformers import DeepseekV3Config, Kimi_K25Config, Kimi_K25ForConditionalGeneration, Kimi_K25VisionConfig
+from transformers.models.deepseek_v3 import modeling_deepseek_v3 as text
+from transformers.models.kimi_k25 import modeling_kimi_k25 as kimi
+
+from trace_support import LIMITS, Observation, check_runtime, sample, source_reference
+
+VERSION = "5.25.1"
+KIMI_HASH = "855a1ffa5ee8c44708dde8b8e8d6d7f3e33b229dec4897506d450f18dfe502e3"
+TEXT_HASH = "5d7d49e04ff97409400f186879f3464beb6bd2c5a4a562426ebb6e142a331a2e"
+SIZE = 16
+PATCH = 4
+IMAGE_ID = 259
+
+
+def model_for(seed):
+    text_config = DeepseekV3Config(
+        vocab_size=260, hidden_size=32, intermediate_size=64, moe_intermediate_size=16,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=4,
+        n_shared_experts=1, n_routed_experts=4, n_group=1, topk_group=1, num_experts_per_tok=2,
+        first_k_dense_replace=1, kv_lora_rank=8, q_lora_rank=12, qk_rope_head_dim=4,
+        qk_nope_head_dim=4, v_head_dim=8, routed_scaling_factor=2.827, pad_token_id=2,
+    )
+    vision_config = Kimi_K25VisionConfig(
+        patch_size=PATCH, pos_emb_height=4, pos_emb_width=4, pos_emb_time=1,
+        num_attention_heads=4, num_hidden_layers=2, hidden_size=32, intermediate_size=64,
+    )
+    config = Kimi_K25Config(
+        text_config=text_config, vision_config=vision_config, image_token_id=IMAGE_ID,
+        video_token_id=260, projection_hidden_size=32,
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(seed)
+        model = Kimi_K25ForConditionalGeneration(config).eval()
+    model.set_attn_implementation("eager")
+    return model
+
+
+def input_image(path):
+    if path is not None:
+        with Image.open(path) as image:
+            return image.convert("RGB").resize((SIZE, SIZE), Image.Resampling.BICUBIC).tobytes()
+    # A high-contrast still life that makes the original patch boundaries visible.
+    return bytes(channel for y in range(SIZE) for x in range(SIZE) for channel in (
+        (252, 203, 113) if (x - 10) ** 2 + (y - 5) ** 2 <= 10 else
+        (197, 135, 244) if y >= 13 - x // 2 else
+        (95, 193, 211) if y >= 9 + x // 3 else (38, 27, 78)
+    ))
+
+
+def inputs_for(rgb, prompt):
+    prompt_bytes = prompt.encode("utf-8")
+    if len(prompt_bytes) > 35:
+        raise ValueError("Limit the prompt to 35 UTF-8 bytes.")
+    ids = torch.tensor([[0, *([IMAGE_ID] * 4), *(byte + 3 for byte in prompt_bytes)]])
+    grid = torch.tensor([[1, SIZE // PATCH, SIZE // PATCH]])
+    pixels = torch.tensor(list(rgb), dtype=torch.float32).view(SIZE, SIZE, 3) / 127.5 - 1
+    patches = pixels.permute(2, 0, 1).unfold(1, PATCH, PATCH).unfold(2, PATCH, PATCH)
+    return {"input_ids": ids, "pixel_values": patches.permute(1, 2, 0, 3, 4).reshape(-1, 3, PATCH, PATCH),
+            "image_grid_thw": grid, "use_cache": False}
+
+
+def tensor_view(tensor, line, layout, file):
+    flattened = tensor
+    if layout == "patches" or layout == "merged":
+        flattened = tensor.flatten(1)
+    view = sample(Observation(flattened, line, "matrix" if layout in ("patches", "merged") else layout))
+    view.update(shape=list(tensor.shape), layout=layout)
+    view["capture"]["file"] = file
+    return view
+
+
+@torch.inference_mode()
+def record(model, arguments):
+    core = model.model
+    vision = core.vision_tower
+    language = core.language_model
+    steps = []
+    handles = []
+    callbacks = {}
+
+    def save(group, key, value, line, layout="sequence", file="kimi", **extra):
+        steps.append({"id": key, "group": group, **tensor_view(value, line, layout, file), **extra})
+
+    def hook(module, group, key, line, layout="sequence", file="kimi", pick=lambda output: output):
+        def observe(_module, _args, output):
+            save(group, key, pick(output), line, layout, file)
+        handles.append(module.register_forward_hook(observe))
+
+    def attention(module, group, function, line, file, causal):
+        def observe(weights):
+            variants = [{"label": f"H{i + 1}", **tensor_view(head, line, "attention", file)}
+                        for i, head in enumerate(weights[0])]
+            save(group, group + "-attn", weights, line, "attention", file,
+                 variants=variants, attention={"causal": causal})
+        callbacks.setdefault(function.__code__, {})[module] = observe
+
+    def hook_router(_module, _args, output):
+        logits, weights, indices = output
+        routes = [[{"id": expert, "weight": weight} for expert, weight in zip(row_ids, row_weights)]
+                  for row_ids, row_weights in zip(indices.tolist(), weights.tolist())]
+        save("d2", "d2-router", logits, 134, "matrix", "text", routes=routes,
+             variants=[{"label": "Logits", **tensor_view(logits, 134, "matrix", "text")},
+                       {"label": "Expert IDs", **tensor_view(indices, 151, "matrix", "text")},
+                       {"label": "Scaled weights", **tensor_view(weights, 156, "matrix", "text")}])
+
+    def read_placeholder(value):
+        save("fusion", "image-mask", value[0], 635, "sequence")
+
+    def observe_returns(frame, _event, _arg):
+        if frame.f_code is kimi.Kimi_K25Model.get_placeholder_mask.__code__:
+            callback = read_placeholder
+        else:
+            observers = callbacks.get(frame.f_code)
+            observer = observers.get(frame.f_locals.get("module")) if observers else None
+            if observer is None:
+                return None
+            def callback(value):
+                observer(value[1])
+
+        def at_return(_frame, local_event, value):
+            if local_event == "return" and value is not None:
+                callback(value)
+        return at_return
+
+    ids = arguments["input_ids"]
+    save("text", "tokens", ids, None, "tokens", None, tokens=ids[0].tolist())
+    hook(language.embed_tokens, "text", "embed", 678)
+    def observe_vision_inputs(_module, args, kwargs):
+        save("image", "pixels", args[0], None, "patches", None)
+        save("image", "image-grid", kwargs["grid_thw"], None, "matrix", None)
+
+    handles.append(vision.register_forward_pre_hook(observe_vision_inputs, with_kwargs=True))
+    hook(vision.patch_embed, "image", "patch-embed", 154, "matrix")
+    for index, block in enumerate(vision.layers, 1):
+        group = f"v{index}"
+        attention(block.attn, group, kimi.eager_attention_forward, 279, "kimi", False)
+        hook(block, group, group + "-out", 395, "matrix")
+    hook(vision.final_layernorm, "projector", "vision-norm", 537, "matrix")
+    hook(vision, "projector", "vision-merge", 538, "merged", pick=lambda out: out.pooler_output)
+    hook(core.mm_projector, "projector", "project", 563, "merged")
+    handles.append(language.register_forward_pre_hook(
+        lambda _m, _args, kw: save("fusion", "fusion", kw["inputs_embeds"], 698), with_kwargs=True,
+    ))
+    for index, block in enumerate(language.layers, 1):
+        group = f"d{index}"
+        hook(block.self_attn.kv_a_proj_with_mqa, group, group + "-kv", 429, file="text")
+        attention(block.self_attn, group, text.eager_attention_forward, 253, "text", True)
+        if index == 2:
+            handles.append(block.mlp.gate.register_forward_hook(hook_router))
+        hook(block.mlp, group, group + "-mlp", 513 if index == 1 else 220, file="text")
+        hook(block, group, group + "-out", 514, file="text")
+    hook(language.norm, "output", "norm", 617, file="text")
+    hook(model.lm_head, "output", "head", 838)
+    previous_trace = sys.gettrace()
+    try:
+        sys.settrace(observe_returns)
+        output = model(**arguments)
+    finally:
+        sys.settrace(previous_trace)
+        for handle in handles:
+            handle.remove()
+    return steps, output
+
+
+def export(prompt, seed=42, image=None):
+    check_runtime(kimi, KIMI_HASH, version=VERSION)
+    check_runtime(text, TEXT_HASH, version=VERSION)
+    rgb = input_image(image)
+    arguments = inputs_for(rgb, prompt)
+    steps, output = record(model_for(seed), arguments)
+    ranked = torch.softmax(output.logits[0, -1], dim=-1).topk(5)
+    return {
+        "format": "tensor-atlas-trace", "version": 1,
+        "model": {"id": "kimi_k25", "name": "Kimi K2.5", "reference": source_reference("kimi_k25", version=VERSION)},
+        "runtime": {
+            "kind": "hf-kimi_k25-pytorch", "engine": "PyTorch", "torchVersion": str(torch.__version__),
+            "transformersVersion": VERSION, "attentionBackend": "eager", "device": "cpu",
+            "weights": "seeded-random", "seed": seed, "tokenizer": "utf8-bytes", "useCache": False,
+            "sourceSha256": KIMI_HASH, "textSourceSha256": TEXT_HASH,
+        },
+        "inputs": {"source": prompt, "image": {"width": SIZE, "height": SIZE, "rgb": list(rgb)}},
+        "tokens": arguments["input_ids"][0].tolist(),
+        "output": {"nextTokens": [{"id": i, "p": p} for i, p in zip(ranked.indices.tolist(), ranked.values.tolist())]},
+        "limits": LIMITS, "steps": steps,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prompt", default="What is in this image?")
+    parser.add_argument("--image", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+    if not 0 <= args.seed <= 2**32 - 1:
+        parser.error("--seed must be between 0 and 4294967295")
+    torch.set_num_threads(1)
+    try:
+        snapshot = export(args.prompt, args.seed, args.image)
+        args.output.write_text(json.dumps(snapshot, allow_nan=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(1, f"Capture failed: {error}\n")
+    print(f"Captured {len(snapshot['steps'])} steps in {args.output}.")
+
+
+if __name__ == "__main__":
+    main()

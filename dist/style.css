@@ -256,3 +256,23 @@ dialog p{color:#c9bcd9;line-height:1.52}
 @media(max-width:620px){.architecture-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.architecture-filters label:first-child{grid-column:1/-1}.architecture-results{grid-template-columns:minmax(0,1fr)}.architecture-index summary span{gap:4px;display:inline-grid}}
 
 @media(min-width:921px){.model-catalog{grid-template-columns:repeat(5,minmax(0,1fr))}}
+
+.multimodal-paths{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;position:relative;row-gap:24px}
+.multimodal-paths .map-path:first-child{border-color:#35655d;background:#122422a3}
+.multimodal-paths .map-path:first-child .map-heading{color:#9ce0cf}
+.multimodal-paths .map-path:nth-child(-n+2){position:relative}
+.multimodal-paths .map-path:nth-child(-n+2)::after{content:"";position:absolute;top:100%;height:13px;width:calc(50% + 7px);border-bottom:1px solid #72bca9}
+.multimodal-paths .map-path:first-child::after{left:50%;border-left:1px solid #72bca9;border-radius:0 0 0 6px}
+.multimodal-paths .map-path:nth-child(2)::after{right:50%;border-right:1px solid #72bca9;border-radius:0 0 6px 0}
+.map-fused{position:relative;grid-column:1/-1;width:min(100%,290px);justify-self:center;border-color:#4e7470}
+.map-fused::before{content:"";position:absolute;bottom:100%;left:50%;height:12px;border-left:1px solid #72bca9}
+.image-preview{display:flex;align-items:center;gap:13px;padding:9px;margin:0 0 10px;background:#142621;border:1px solid #345953;border-radius:7px}
+.image-preview strong,.image-preview span{display:block}
+.image-preview strong{color:#c7f5e9;font-size:.83rem}
+.image-preview span{color:#acc9bf;font:.67rem/1.5 var(--mono)}
+.image-frame{position:relative;flex:none;width:80px;aspect-ratio:1;overflow:hidden;border-radius:4px}
+.recorded-image{display:block;width:100%;height:100%;image-rendering:pixelated}
+.image-patch-focus{position:absolute;width:25%;height:25%;border:2px solid white;box-shadow:inset 0 0 0 1px #151022;pointer-events:none}
+.image-token{background:#234b43;color:#bdf9e7;border-color:#468577}
+.image-slots{color:#b5eadd}
+.tensor-cell.image-cell{box-shadow:inset 2px 0 #a5ebd4bb}

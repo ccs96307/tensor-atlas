@@ -16,18 +16,18 @@ LIMITS = {"rows": 12, "columns": 16}
 CONTEXT = 40
 
 
-def source_reference(model_id):
+def source_reference(model_id, *, version=VERSION):
     return (
-        f"https://github.com/huggingface/transformers/blob/v{VERSION}"
+        f"https://github.com/huggingface/transformers/blob/v{version}"
         f"/src/transformers/models/{model_id}/modeling_{model_id}.py"
     )
 
 
-def check_runtime(module, expected_hash):
+def check_runtime(module, expected_hash, *, version=VERSION):
     if torch.__version__.split("+", 1)[0] != TORCH_VERSION:
         raise RuntimeError(f"Install torch=={TORCH_VERSION} before capturing.")
-    if transformers.__version__ != VERSION:
-        raise RuntimeError(f"Install transformers=={VERSION} before capturing.")
+    if transformers.__version__ != version:
+        raise RuntimeError(f"Install transformers=={version} before capturing.")
     actual_hash = hashlib.sha256(Path(inspect.getfile(module)).read_bytes()).hexdigest()
     if actual_hash != expected_hash:
         raise RuntimeError(f"The installed {module.__name__.rsplit('.', 1)[-1]}.py differs from the pinned release.")
