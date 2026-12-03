@@ -27,7 +27,31 @@ Open http://localhost:8000. No dependencies or model downloads are required.
 
 ## How the demos run
 
-The miniature models use deterministic random weights and a UTF-8 byte tokenizer. Tensor values, attention probabilities, and expert selections come from each browser forward pass. These are educational implementations with reduced dimensions and layer counts. They omit trained checkpoints and the production tokenizers, inference kernels, and caching. The inspector points to the original Transformer paper or the corresponding Hugging Face Transformers v4.53.3 implementation.
+The miniature browser models use deterministic random weights and a UTF-8 byte tokenizer. Tensor values, attention probabilities, and expert selections come from each browser forward pass. These are educational implementations with reduced dimensions and layer counts. They omit trained checkpoints and the production tokenizers, inference kernels, and caching. The inspector points to the original Transformer paper or the corresponding Hugging Face Transformers v4.53.3 implementation.
+
+## Capture an upstream Llama forward pass
+
+Open the [bundled PyTorch example](https://ccs96307.github.io/tensor-atlas/?model=llama&example=llama-pytorch#explorer) to replay a recorded run. To record your own prompt, create a Python 3.12 environment and install the pinned dependencies. For a Linux CPU environment, use:
+
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r capture/requirements.txt
+python capture/llama_trace.py --prompt "Hello, Llama!" --output llama-trace.json
+```
+
+On GitHub Pages, choose **Import trace**, select `llama-trace.json`, and click **Replay PyTorch trace**. The page replays captured values locally. **Return to browser demo** switches to the JavaScript implementation.
+
+The capture tool verifies the SHA-256 of the installed Hugging Face `modeling_llama.py` against v4.53.3 and calls the upstream `LlamaForCausalLM` once. Hooks record module tensors, and scoped Python tracing observes Q/K/V immediately before and after the upstream RoPE operation. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
+
+The 4-layer model uses seeded random parameters, CPU eager attention, and UTF-8 byte IDs. No checkpoint download is required. Up to 39 UTF-8 bytes are accepted. For verification and fixture regeneration:
+
+```sh
+python -m unittest discover -s capture
+python capture/llama_trace.py --output dist/llama-pytorch-example.json
+node --test
+```
 
 ## Add an architecture
 

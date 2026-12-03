@@ -5,6 +5,13 @@ export const browserRuntime = Object.freeze({
   tokenizer: 'UTF-8 bytes',
 });
 
+export const pytorchRuntime = 'hf-llama-pytorch';
+const llamaSourceHash = '4b18e2aec9f94e1545a9abc5cdbd11cf3834b9df68402d16cb69415cc5fd4c50';
+const llamaLines = {
+  embed: 405, 'layer-norm': 287, qkv: 231, rope: 236, attn: 185, post: 301,
+  ffnorm: 305, mlp: 151, out: 307, norm: 458, head: 569,
+};
+
 const limits = { rows: 12, columns: 16 };
 
 function sample(view) {
@@ -68,11 +75,73 @@ function readView(view) {
   return { rows: view.values, dims: view.shape, storedView: view.storedView, truncated: view.truncated };
 }
 
+function readPyTorchView(raw, view, layout, line, dimensions, displayed) {
+  if (raw.layout !== layout || raw.dtype !== (layout === 'tokens' ? 'int64' : 'float32') ||
+      JSON.stringify(view.dims) !== JSON.stringify(dimensions) ||
+      JSON.stringify(view.storedView) !== JSON.stringify(displayed) ||
+      raw.capture?.kind !== (line === null ? 'input' : 'upstream') || raw.capture.line !== line) {
+    throw new Error('Invalid PyTorch capture layout or provenance.');
+  }
+  return { capture: { line }, dtype: raw.dtype, layout: raw.layout };
+}
+
+function validatePyTorchStep(model, raw, tensor, length) {
+  const operation = raw.id.replace(/^\d+-/, '');
+  const { dimension, heads, kvHeads, vocab } = model.config;
+  const headDim = dimension / heads;
+  const line = llamaLines[operation === 'norm' && typeof raw.group === 'number' ? 'layer-norm' : operation];
+  if (operation === 'tokens') {
+    if (!tensor.tokens) throw new Error('The PyTorch trace is missing its input token IDs.');
+    Object.assign(tensor, readPyTorchView(raw, tensor, 'tokens', null, [1, length], [1, length]));
+    return;
+  }
+
+  if (operation === 'qkv' || operation === 'rope') {
+    const labels = operation === 'qkv' ? ['Q', 'K', 'V'] : ['Q', 'K'];
+    if (tensor.variants?.length !== labels.length) throw new Error('The PyTorch trace is missing Q/K/V tensors.');
+    const dims = count => [1, count, length, headDim];
+    const view = count => [length, count * headDim];
+    Object.assign(tensor, readPyTorchView(raw, tensor, 'heads', line, dims(heads), view(heads)));
+    tensor.variants.forEach((variant, index) => {
+      const count = index === 0 ? heads : kvHeads;
+      if (variant.label !== labels[index]) throw new Error('Invalid PyTorch projection label.');
+      Object.assign(variant, readPyTorchView(raw.variants[index], variant, 'heads',
+        line + (operation === 'qkv' ? index : 0), dims(count), view(count)));
+    });
+    return;
+  }
+
+  if (operation === 'attn') {
+    if (!tensor.attention || !tensor.causal || tensor.variants.length !== heads) throw new Error('Invalid PyTorch attention tensors.');
+    Object.assign(tensor, readPyTorchView(raw, tensor, 'attention', line, [1, heads, length, length], [length, length]));
+    tensor.variants.forEach((variant, index) => {
+      if (variant.label !== 'H' + (index + 1)) throw new Error('Invalid PyTorch attention head.');
+      Object.assign(variant, readPyTorchView(raw.variants[index], variant, 'attention', line, [length, length], [length, length]));
+    });
+    return;
+  }
+
+  const width = operation === 'head' ? vocab : dimension;
+  Object.assign(tensor, readPyTorchView(raw, tensor, 'sequence', line, [1, length, width], [length, width]));
+}
+
+function validPyTorchRuntime(runtime, model) {
+  return model.id === 'llama' && runtime.engine === 'PyTorch' &&
+    typeof runtime.torchVersion === 'string' && /^2\.7\.1(?:\+[a-z0-9.]{1,24})?$/.test(runtime.torchVersion) &&
+    runtime.transformersVersion === '4.53.3' && runtime.sourceSha256 === llamaSourceHash &&
+    runtime.attentionBackend === 'eager' && runtime.device === 'cpu' && runtime.useCache === false &&
+    runtime.weights === 'seeded-random' && runtime.tokenizer === 'utf8-bytes' &&
+    Number.isInteger(runtime.seed) && runtime.seed >= 0 && runtime.seed <= 2 ** 32 - 1;
+}
+
 export function restoreSnapshot(models, snapshot) {
   if (snapshot?.format !== 'tensor-atlas-trace' || snapshot.version !== 1) throw new Error('Unsupported Tensor Atlas trace format or version.');
   const model = models.find(entry => entry.id === snapshot.model?.id);
   if (!model) throw new Error('This model is not supported by the explorer.');
-  if (snapshot.runtime?.kind !== browserRuntime.kind) throw new Error('This trace runtime is not supported yet.');
+  const upstream = snapshot.runtime?.kind === pytorchRuntime;
+  if (upstream ? !validPyTorchRuntime(snapshot.runtime, model) : snapshot.runtime?.kind !== browserRuntime.kind) {
+    throw new Error('This trace runtime or source version is not supported.');
+  }
   const inputs = snapshot.inputs;
   const encoder = new TextEncoder();
   const inputLimit = model.config.context - (model.config.bert ? 2 : 1);
@@ -83,6 +152,10 @@ export function restoreSnapshot(models, snapshot) {
   const validTokens = tokens => Array.isArray(tokens) && tokens.length > 0 &&
     tokens.length <= model.config.context && tokens.every(isToken);
   if (!validTokens(snapshot.tokens)) throw new Error('Invalid trace tokens.');
+  if (upstream) {
+    const expectedIds = [0, ...Array.from(encoder.encode(inputs.source), byte => byte + 3)];
+    if (JSON.stringify(snapshot.tokens) !== JSON.stringify(expectedIds)) throw new Error('PyTorch input IDs do not match the recorded prompt.');
+  }
   if (!Array.isArray(snapshot.steps) || snapshot.steps.length !== model.steps.length) throw new Error('Trace steps do not match this model.');
 
   const trace = {};
@@ -117,6 +190,14 @@ export function restoreSnapshot(models, snapshot) {
         throw new Error('Invalid expert routing data.');
       }
       tensor.routes = step.routes;
+    }
+    if (upstream) {
+      validatePyTorchStep(model, step, tensor, snapshot.tokens.length);
+      if (step.id === 'tokens' &&
+          (JSON.stringify(tensor.tokens) !== JSON.stringify(snapshot.tokens) ||
+           !tensor.rows[0].every((id, index) => id === snapshot.tokens[index]))) {
+        throw new Error('The recorded input tensor does not match the trace tokens.');
+      }
     }
     trace[expected.id] = tensor;
   }

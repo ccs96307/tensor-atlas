@@ -26,13 +26,14 @@ Exit criterion. A reader can follow each demo from input to output, open a speci
 
 ## Phase 2 · Record and replay upstream model execution
 
-Exit criterion. A trace captured from a pinned Hugging Face Llama implementation opens in the same explorer with verified tensors and provenance.
+Exit criterion. A trace captured from a pinned Hugging Face Llama implementation opens in the same explorer with verified tensors and provenance. The initial adapter uses seeded random weights.
 
 - [x] Define a versioned run format with model ID, execution metadata, step order, tensor shapes, sampled values, and optional variants. Export a bounded snapshot from a browser run.
-- [x] Import and validate browser trace files. Show unsupported versions, missing operations, truncated samples, and unreadable files.
-- [ ] Add a local PyTorch adapter for a pinned Hugging Face Llama release. Capture input IDs, embedding, RMSNorm, Q/K/V, RoPE, attention, residuals, MLP, and logits from a forward pass.
-- [ ] Test captured values and logits against the same upstream forward pass. Include a small, reproducible capture fixture.
-- [ ] Add exact executing Python file and line provenance to each captured operation wherever the runtime provides it. Distinguish measured data, derived values, and unsupported details.
+- [x] Import and validate browser trace files and captures from the pinned PyTorch Llama adapter. Show unsupported versions, missing operations, truncated samples, and unreadable files.
+- [x] Add a local PyTorch adapter for a pinned Hugging Face Llama release. Capture input IDs, embedding, RMSNorm, Q/K/V, RoPE, attention, residuals, MLP, and logits from a forward pass.
+- [x] Test captured values and logits against an uninstrumented upstream forward pass. Include a small, reproducible capture fixture.
+- [x] Add exact executing Python file and line provenance to the captured Llama operations. Label supplied input IDs separately.
+- [ ] Extend exact source provenance to other adapters and execution backends. Distinguish measured data, derived values, and unsupported details.
 - [ ] Add a small pretrained checkpoint and real model tokenizer. Record versions, checkpoint revision, dtype, device, inputs, and attention backend.
 - [ ] Document capture fidelity for eager, fused, and compiled execution. Expose backend-specific operation boundaries and fallback behavior.
 - [ ] Add local live capture with cancellation and progress. Keep GitHub Pages usable with local execution and imported traces.

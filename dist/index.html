@@ -41,14 +41,18 @@
           <div class="prompt-wrap"><label for="prompt" id="prompt-label">INPUT TEXT</label><div class="prompt-line"><span data-icon="terminal"></span><input id="prompt" value="Hello, world!" autocomplete="off" spellcheck="false" aria-describedby="prompt-count prompt-error"><span id="prompt-count" class="byte-count"></span></div></div>
           <div class="prompt-wrap prefix-wrap" id="prefix-wrap" hidden><label for="prefix">DECODER PREFIX <small>OPTIONAL</small></label><div class="prompt-line"><span data-icon="terminal"></span><input id="prefix" value="Hi" autocomplete="off" spellcheck="false" aria-describedby="prefix-count prompt-error"><span id="prefix-count" class="byte-count"></span></div></div>
         </div>
-        <div class="run-actions"><button class="run" type="submit"><span data-icon="play"></span>Run forward pass</button></div>
+        <div class="run-actions"><button class="run" type="submit"><span data-icon="play"></span><span id="run-label">Run forward pass</span></button></div>
       </form>
+      <div id="captured-run" class="captured-run" hidden>
+        <div><strong>Captured PyTorch forward pass</strong><span id="capture-details"></span></div>
+        <button id="browser-demo" type="button">Return to browser demo</button>
+      </div>
       <div id="prompt-error" class="error" role="alert" hidden></div>
       <div class="workspace">
         <aside class="panel architecture" aria-label="Architecture">
           <div class="panel-title"><span class="section-icon" data-icon="layers"></span><h2>Architecture</h2></div>
           <div class="tree" id="tree"></div>
-          <div class="runtime-note"><span class="dot"></span><div><span id="runtime-name">Mini Transformer</span><small>Browser runtime · Random weights</small></div></div>
+          <div class="runtime-note"><span class="dot"></span><div><span id="runtime-name">Mini Transformer</span><small id="runtime-detail">Browser runtime · Random weights</small></div></div>
         </aside>
         <section class="panel flow" aria-labelledby="flow-title">
           <div class="panel-title flow-title"><span class="section-icon" data-icon="flow"></span><h2 id="flow-title">Data flow</h2><span class="panel-meta" id="block-label"></span></div>
@@ -67,6 +71,7 @@
             <button id="copy-step" type="button">Copy link</button>
             <button id="export-trace" type="button">Export trace</button>
             <button id="import-trace" type="button">Import trace</button>
+            <a href="?model=llama&amp;example=llama-pytorch#explorer">PyTorch example</a>
             <input id="trace-file" type="file" accept=".json,application/json" hidden>
           </div>
           <p id="inspector-status" class="sr-only" role="status"></p>
@@ -74,10 +79,10 @@
           <div id="inspector"></div>
         </aside>
       </div>
-      <footer><span>Tensor Atlas</span><span>Transformer architectures · Browser-native forward traces</span></footer>
+      <footer><span>Tensor Atlas</span><span>Transformer architectures · Browser and PyTorch traces</span></footer>
     </section>
   </main>
-  <dialog id="about"><div class="dialog-heading"><h2>About this explorer</h2><button type="button" id="about-close" aria-label="Close" data-icon="close"></button></div><p>Tensor Atlas shows how the original Transformer and related architecture families process data, one operation at a time.</p><p>These miniature browser models use deterministic random weights and UTF-8 byte tokenization. The tensor values come from each live forward pass. Output scores illustrate the calculation. Step links reopen the selected operation with sample inputs. Trace exports include the executed inputs.</p><p><a href="https://github.com/ccs96307/tensor-atlas" target="_blank" rel="noreferrer">Browse the Tensor Atlas repository</a></p></dialog>
+  <dialog id="about"><div class="dialog-heading"><h2>About this explorer</h2><button type="button" id="about-close" aria-label="Close" data-icon="close"></button></div><p>Tensor Atlas shows how the original Transformer and related architecture families process data, one operation at a time.</p><p>These miniature browser models use deterministic random weights and UTF-8 byte tokenization. The tensor values come from each live forward pass. Output scores illustrate the calculation. Import trace opens browser snapshots and captures from the pinned PyTorch Llama adapter. Step links reopen sample data or the built-in PyTorch example. Trace exports include the executed inputs.</p><p><a href="https://github.com/ccs96307/tensor-atlas" target="_blank" rel="noreferrer">Browse the Tensor Atlas repository</a></p></dialog>
   <script type="module" src="./app.mjs"></script>
 </body>
 </html>

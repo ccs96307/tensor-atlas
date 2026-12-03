@@ -9,7 +9,7 @@ if (!destination || !/^[a-f0-9]{40}$/.test(revision ?? '')) {
 const assetDirectory = 'assets/' + revision;
 const outputAssets = join(destination, assetDirectory);
 const source = new URL('../dist/', import.meta.url);
-const files = (await readdir(source)).filter(file => /\.(css|mjs|svg)$/.test(file));
+const files = (await readdir(source)).filter(file => /\.(css|json|mjs|svg)$/.test(file));
 await mkdir(outputAssets, { recursive: true });
 await Promise.all(files.map(file => copyFile(new URL(file, source), join(outputAssets, file))));
 const html = await readFile(new URL('index.html', source), 'utf8');

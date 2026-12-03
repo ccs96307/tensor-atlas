@@ -220,3 +220,11 @@ dialog p{color:#c9bcd9;line-height:1.52}
   .map-cross{font-size:.57rem;gap:5px;padding-inline:6px}
   .map-cross-wire{font-size:.56rem}
 }
+
+.captured-run{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0 0 16px;padding:11px 13px;border:1px solid #3d6159;background:#142923;border-radius:7px}
+.captured-run strong{display:block;color:#a7ead4;font:700 .83rem var(--display)}
+.captured-run span{display:block;margin-top:4px;color:#c4d6cf;font:.7rem/1.4 var(--mono)}
+.captured-run button{flex:none;border:1px solid #52776c;background:#1b3932;border-radius:5px;color:#e0f7ef;padding:6px 9px;font:500 .72rem var(--mono)}
+.captured-run button:hover{border-color:#a7ead4}
+.capture-layout{font:.67rem/1.4 var(--mono);color:#b7a9c8;margin:0 0 7px}
+@media(max-width:580px){.captured-run{flex-direction:column;align-items:flex-start}}

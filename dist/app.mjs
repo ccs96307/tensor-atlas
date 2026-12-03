@@ -1,6 +1,6 @@
 import { models } from './models.mjs';
 import { modelTopology } from './model-map.mjs';
-import { browserRuntime, maxTraceBytes, restoreSnapshot, traceSnapshot } from './trace.mjs';
+import { browserRuntime, maxTraceBytes, pytorchRuntime, restoreSnapshot, traceSnapshot } from './trace.mjs';
 import { displayToken } from './transformer.mjs';
 
 const icons = {
@@ -30,6 +30,8 @@ const selectedStep = () => model.steps[current];
 const selectedGroup = () => model.groups.find(group => group.key === selectedStep().group);
 const isLayer = group => typeof group.index === 'number';
 const map = $('model-map');
+const isPyTorch = () => importedSnapshot?.runtime.kind === pytorchRuntime;
+const isExample = () => isPyTorch() && new URL(location.href).searchParams.get('example') === 'llama-pytorch';
 
 for (const entry of models) {
   const link = create('a', 'model-link');
@@ -47,7 +49,7 @@ for (const entry of models) {
   });
   catalog.append(link);
 }
-addEventListener('popstate', () => loadModel(initialModel()));
+addEventListener('popstate', () => { loadModel(initialModel()); loadPyTorchExample(); });
 
 function drawTree() {
   tree.replaceChildren();
@@ -108,21 +110,22 @@ function loadModel(entry, imported = null) {
     runInputs = restored.inputs;
     importedSnapshot = snapshot;
     $('trace-error').hidden = true;
-    $('runtime-name').textContent = 'Imported ' + model.title + ' trace';
+    $('runtime-name').textContent = isPyTorch() ? 'Captured Llama trace' : 'Imported ' + model.title + ' trace';
   } else if (invalid) {
     runForward('Hello, world!', 'Hi');
     error.textContent += ' The explorer is showing the sample trace.';
   } else runForward(prompt.value, prefix.value);
+  updateRuntimeControls();
   timeline.max = String(model.steps.length - 1);
   drawTree();
   drawModelMap();
   $('diagram').removeAttribute('data-group');
   const params = new URL(location.href).searchParams;
   const linkedStep = model.steps.findIndex(item => item.id === params.get('step'));
-  const initialStep = model.steps.findIndex(item => item.id === model.defaultStep);
+  const initialStep = isPyTorch() ? 0 : model.steps.findIndex(item => item.id === model.defaultStep);
   const linkedVariant = params.get('tensor');
   select(linkedStep < 0 ? initialStep : linkedStep, linkedVariant);
-  setFlowView(linkedStep < 0 ? 'map' : 'operations');
+  setFlowView(linkedStep < 0 && !isPyTorch() ? 'map' : 'operations');
   paintBlueprint();
 }
 
@@ -133,7 +136,35 @@ function runForward(source, decoderPrefix) {
   $('runtime-name').textContent = 'Mini ' + model.title;
   result = model.run(source, decoderPrefix);
   runInputs = model.config.seq2seq ? { source, decoderPrefix } : { source };
+  updateRuntimeControls();
 }
+
+function updateRuntimeControls() {
+  const captured = isPyTorch();
+  $('captured-run').hidden = !captured;
+  prompt.readOnly = captured;
+  $('run-label').textContent = captured ? 'Replay PyTorch trace' : 'Run forward pass';
+  $('runtime-detail').textContent = captured ? 'PyTorch · Recorded · Random weights' : 'Browser runtime · Random weights';
+  if (captured) {
+    const runtime = importedSnapshot.runtime;
+    $('capture-details').textContent = [
+      'Transformers ' + runtime.transformersVersion,
+      'PyTorch ' + runtime.torchVersion,
+      'CPU · eager attention',
+      'random weights (seed ' + runtime.seed + ')',
+      'UTF-8 bytes',
+    ].join(' · ');
+  }
+}
+
+$('browser-demo').onclick = () => {
+  const url = new URL(location.href);
+  url.searchParams.delete('example');
+  url.searchParams.delete('step');
+  url.searchParams.delete('tensor');
+  history.replaceState(null, '', url);
+  loadModel(model);
+};
 
 function setFlowView(view) {
   const showingMap = view === 'map';
@@ -289,8 +320,12 @@ function drawInspector() {
   panel.append(create('div', 'inspect-kicker', selectedGroup().label.toUpperCase()));
   panel.append(create('h3', 'inspect-name', item.label), create('p', 'inspect-copy', item.copy));
   const shape = create('div', 'shape');
-  shape.append(create('span', 'micro', tensor.variants ? 'VIEW SHAPE' : 'OUTPUT SHAPE'), create('code', '', '[' + selected.dims.join(' × ') + ']'));
+  shape.append(create('span', 'micro', isPyTorch() ? 'CAPTURED SHAPE' : tensor.variants ? 'VIEW SHAPE' : 'OUTPUT SHAPE'), create('code', '', '[' + selected.dims.join(' × ') + ']'));
   panel.append(shape);
+  if (isPyTorch()) {
+    const layout = selected.layout === 'heads' ? ' · Display rows are tokens, with heads flattened into columns.' : '';
+    panel.append(create('p', 'capture-layout', selected.dtype + layout));
+  }
   const view = create('div', 'inspector-view');
   const header = create('div', 'visual-head');
   header.append(create('span', 'micro', tensor.attention ? 'ATTENTION MAP' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
@@ -380,21 +415,28 @@ function drawInspector() {
     panel.append(output);
   }
   const source = create('div', 'code-card provenance');
-  source.append(create('div', 'micro', importedSnapshot ? 'IMPORTED TRACE · TENSOR PROVENANCE' : 'LIVE RUN · TENSOR PROVENANCE'));
-  source.append(create('p', 'provenance-copy', browserRuntime.engine + ' · ' + browserRuntime.weights + ' weights · ' + browserRuntime.tokenizer));
-  if (importedSnapshot) {
-    const revision = importedSnapshot.runtime.revision;
-    if (/^[a-f0-9]{40}$/.test(revision ?? '')) {
-      const file = model.id === 'llama' ? 'llama.mjs' : 'transformer.mjs';
-      source.append(sourceLink('Reported runtime revision ' + revision.slice(0, 7),
-        'https://github.com/ccs96307/tensor-atlas/blob/' + revision + '/dist/' + file, 'runtime-source'));
+  if (isPyTorch()) {
+    const line = selected.capture.line;
+    source.append(create('div', 'micro', 'CAPTURED PYTORCH TENSOR'));
+    if (line) source.append(sourceLink('Executed modeling_llama.py · L' + line, model.reference + '#L' + line, 'upstream-source'));
+    else source.append(create('p', 'provenance-copy', 'Input tensor passed to LlamaForCausalLM.forward.'));
+  } else {
+    source.append(create('div', 'micro', importedSnapshot ? 'IMPORTED TRACE · TENSOR PROVENANCE' : 'LIVE RUN · TENSOR PROVENANCE'));
+    source.append(create('p', 'provenance-copy', browserRuntime.engine + ' · ' + browserRuntime.weights + ' weights · ' + browserRuntime.tokenizer));
+    if (importedSnapshot) {
+      const revision = importedSnapshot.runtime.revision;
+      if (/^[a-f0-9]{40}$/.test(revision ?? '')) {
+        const file = model.id === 'llama' ? 'llama.mjs' : 'transformer.mjs';
+        source.append(sourceLink('Reported runtime revision ' + revision.slice(0, 7),
+          'https://github.com/ccs96307/tensor-atlas/blob/' + revision + '/dist/' + file, 'runtime-source'));
+      }
+    } else source.append(sourceLink('Executing browser code', model.implementation, 'runtime-source'));
+    const baseline = model.id === 'transformer' && !tokens;
+    if (item.line || baseline) {
+      const title = item.line ? item.code ?? 'modeling_' + model.id + '.py · L' + item.line : 'Attention Is All You Need · §3';
+      source.append(create('div', 'micro reference-label', item.line ? 'UPSTREAM PYTORCH REFERENCE · L' + item.line : 'ARCHITECTURE REFERENCE'));
+      source.append(sourceLink(title, model.reference + (item.line ? '#L' + item.line : ''), 'upstream-source'));
     }
-  } else source.append(sourceLink('Executing browser code', model.implementation, 'runtime-source'));
-  const baseline = model.id === 'transformer' && !tokens;
-  if (item.line || baseline) {
-    const title = item.line ? item.code ?? 'modeling_' + model.id + '.py · L' + item.line : 'Attention Is All You Need · §3';
-    source.append(create('div', 'micro reference-label', item.line ? 'UPSTREAM PYTORCH REFERENCE · L' + item.line : 'ARCHITECTURE REFERENCE'));
-    source.append(sourceLink(title, model.reference + (item.line ? '#L' + item.line : ''), 'upstream-source'));
   }
   panel.append(source);
 }
@@ -440,6 +482,7 @@ function updateStepLink() {
   const step = selectedStep();
   const url = new URL(location.pathname, location.origin);
   url.searchParams.set('model', model.id);
+  if (isExample()) url.searchParams.set('example', 'llama-pytorch');
   url.searchParams.set('step', step.id);
   const selected = result.trace[step.id].variants?.[variant];
   if (selected) url.searchParams.set('tensor', selected.label);
@@ -473,31 +516,54 @@ $('export-trace').onclick = () => {
 };
 
 
+function showImportedTrace(snapshot, updateUrl) {
+  const restored = restoreSnapshot(models, snapshot);
+  prompt.value = restored.inputs.source;
+  if (restored.model.config.seq2seq) prefix.value = restored.inputs.decoderPrefix;
+  if (updateUrl) {
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.set('model', restored.model.id);
+    history.pushState(null, '', url);
+  }
+  loadModel(restored.model, { snapshot, restored });
+  $('inspector-status').textContent = 'Trace loaded for ' + restored.model.title + '.';
+}
+
+function showTraceError(error) {
+  const message = $('trace-error');
+  message.textContent = error.message;
+  message.hidden = false;
+}
+
 const traceFile = $('trace-file');
 $('import-trace').onclick = () => traceFile.click();
 traceFile.onchange = async () => {
   const file = traceFile.files?.[0];
   traceFile.value = '';
   if (!file) return;
-  const message = $('trace-error');
   try {
     if (file.size > maxTraceBytes) throw new Error('Trace files may be up to 4 MiB.');
     let snapshot;
     try { snapshot = JSON.parse(await file.text()); }
     catch { throw new Error('The selected file is not valid JSON.'); }
-    const restored = restoreSnapshot(models, snapshot);
-    prompt.value = restored.inputs.source;
-    if (restored.model.config.seq2seq) prefix.value = restored.inputs.decoderPrefix;
-    const url = new URL(location.pathname, location.origin);
-    url.searchParams.set('model', restored.model.id);
-    history.pushState(null, '', url);
-    loadModel(restored.model, { snapshot, restored });
-    $('inspector-status').textContent = 'Trace loaded for ' + restored.model.title + '.';
+    showImportedTrace(snapshot, true);
   } catch (error) {
-    message.textContent = error.message;
-    message.hidden = false;
+    showTraceError(error);
   }
 };
+
+async function loadPyTorchExample() {
+  const requested = location.href;
+  if (new URL(requested).searchParams.get('example') !== 'llama-pytorch') return;
+  try {
+    const response = await fetch(new URL('./llama-pytorch-example.json', import.meta.url));
+    if (!response.ok) throw new Error('The bundled PyTorch example could not be loaded.');
+    const snapshot = await response.json();
+    if (location.href === requested) showImportedTrace(snapshot, false);
+  } catch (error) {
+    if (location.href === requested) showTraceError(error);
+  }
+}
 
 
 function togglePlay() {
@@ -538,9 +604,14 @@ function validateInputs() {
 prompt.oninput = prefix.oninput = validateInputs;
 $('run-form').onsubmit = event => {
   event.preventDefault();
+  stop();
+  if (isPyTorch()) {
+    select(0);
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay();
+    return;
+  }
   const invalid = validateInputs();
   if (invalid) { invalid.focus(); return; }
-  stop();
   runForward(prompt.value, prefix.value);
   select(0);
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay();
@@ -549,6 +620,7 @@ const about = $('about');
 $('about-open').onclick = () => about.showModal();
 $('about-close').onclick = () => about.close();
 loadModel(model);
+loadPyTorchExample();
 
 function paintBlueprint() {
   const canvas = $('hero-art'), ctx = canvas.getContext('2d');
