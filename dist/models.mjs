@@ -2,6 +2,9 @@ import { config as llamaConfig, run as runLlama } from './llama.mjs';
 import { createRunner, profiles } from './transformer.mjs';
 
 const config = llamaConfig;
+const repository = 'https://github.com/ccs96307/tensor-atlas/blob/';
+const revision = new URL(import.meta.url).pathname.match(/\/assets\/([a-f0-9]{40})\//)?.[1];
+const runtimeLink = file => revision ? repository + revision + '/dist/' + file : new URL('./' + file, import.meta.url).href;
 const llamaReference = 'https://github.com/huggingface/transformers/blob/v4.53.3/src/transformers/models/llama/modeling_llama.py';
 const llamaSteps = [];
 function step(id, group, label, badge, glyph, copy, line, code, tone = '') {
@@ -126,7 +129,7 @@ const llama = {
   id: 'llama', title: 'Llama', family: 'Dense decoder', feature: 'RoPE + grouped queries', hue: 268,
   description: 'Follow a Llama token through rotary positions, grouped-query attention, and SwiGLU.',
   config: { ...llamaConfig, decoderLayers: llamaConfig.layers }, steps: llamaSteps, run: runLlama,
-  reference: llamaReference, implementation: new URL('./llama.mjs', import.meta.url).href, defaultStep: '1-attn',
+  reference: llamaReference, implementation: runtimeLink('llama.mjs'), revision, defaultStep: '1-attn',
   groups: [
     group('input', 'Token embedding', 'IN', 'INPUT', 'grid'),
     ...Array.from({ length: llamaConfig.layers }, (_, i) => group(i + 1, 'Decoder layer ' + (i + 1), i + 1, i === 0 ? 'DECODER' : '')),
@@ -137,7 +140,7 @@ const llama = {
 function entry(id) {
   const architecture = architectures[id], config = profiles[id];
   return { ...architecture, id, config, groups: groupsFor(config), steps: stepsFor(config, architecture),
-    reference: architecture.reference ?? hf(id), implementation: new URL('./transformer.mjs', import.meta.url).href, run: createRunner(config) };
+    reference: architecture.reference ?? hf(id), implementation: runtimeLink('transformer.mjs'), revision, run: createRunner(config) };
 }
 
 export const models = [entry('transformer'), entry('t5'), llama, entry('gpt2'), entry('bert'), entry('mixtral')];

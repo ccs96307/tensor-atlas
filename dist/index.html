@@ -51,19 +51,33 @@
           <div class="runtime-note"><span class="dot"></span><div><span id="runtime-name">Mini Transformer</span><small>Browser runtime · Random weights</small></div></div>
         </aside>
         <section class="panel flow" aria-labelledby="flow-title">
-          <div class="panel-title flow-title"><span class="section-icon" data-icon="flow"></span><h2 id="flow-title">Data flow</h2><span class="panel-meta" id="block-label">LAYER 01 / 04</span></div>
-          <div class="flow-canvas" id="diagram"></div>
+          <div class="panel-title flow-title"><span class="section-icon" data-icon="flow"></span><h2 id="flow-title">Data flow</h2><span class="panel-meta" id="block-label"></span></div>
+          <div class="flow-toolbar" aria-label="Data flow view">
+            <button id="view-map" type="button" aria-pressed="true">Model map</button>
+            <button id="view-ops" type="button" aria-pressed="false">Operations</button>
+          </div>
+          <div class="flow-canvas model-map" id="model-map" aria-label="Whole-model data flow"></div>
+          <div class="flow-canvas" id="diagram" hidden></div>
           <div class="transport"><div class="transport-buttons"><button id="prev" type="button" aria-label="Previous step" data-icon="prev"></button><button id="play" type="button" aria-label="Play trace" data-icon="play"></button><button id="next" type="button" aria-label="Next step" data-icon="next"></button></div><div class="timeline"><input type="range" id="timeline" aria-label="Forward pass step" min="0" value="0"><span id="step-label" aria-live="off"></span></div></div>
         </section>
         <aside class="panel inspector" aria-label="Tensor inspector">
           <div class="panel-title"><span class="section-icon" data-icon="inspect"></span><h2>Tensor inspector</h2></div>
+          <div class="inspector-actions">
+            <a id="step-link" href="./" aria-label="Open a shareable link to this step">Step link</a>
+            <button id="copy-step" type="button">Copy link</button>
+            <button id="export-trace" type="button">Export trace</button>
+            <button id="import-trace" type="button">Import trace</button>
+            <input id="trace-file" type="file" accept=".json,application/json" hidden>
+          </div>
+          <p id="inspector-status" class="sr-only" role="status"></p>
+          <p id="trace-error" class="trace-error" role="alert" hidden></p>
           <div id="inspector"></div>
         </aside>
       </div>
       <footer><span>Tensor Atlas</span><span>Transformer architectures · Browser-native forward traces</span></footer>
     </section>
   </main>
-  <dialog id="about"><div class="dialog-heading"><h2>About this explorer</h2><button type="button" id="about-close" aria-label="Close" data-icon="close"></button></div><p>Tensor Atlas shows how the original Transformer and related architecture families process data, one operation at a time.</p><p>These miniature browser models use deterministic random weights and UTF-8 byte tokenization. The tensor values come from each live forward pass. Output scores illustrate the calculation.</p><p><a href="https://github.com/ccs96307/tensor-atlas" target="_blank" rel="noreferrer">Browse the Tensor Atlas repository</a></p></dialog>
+  <dialog id="about"><div class="dialog-heading"><h2>About this explorer</h2><button type="button" id="about-close" aria-label="Close" data-icon="close"></button></div><p>Tensor Atlas shows how the original Transformer and related architecture families process data, one operation at a time.</p><p>These miniature browser models use deterministic random weights and UTF-8 byte tokenization. The tensor values come from each live forward pass. Output scores illustrate the calculation. Step links reopen the selected operation with sample inputs. Trace exports include the executed inputs.</p><p><a href="https://github.com/ccs96307/tensor-atlas" target="_blank" rel="noreferrer">Browse the Tensor Atlas repository</a></p></dialog>
   <script type="module" src="./app.mjs"></script>
 </body>
 </html>

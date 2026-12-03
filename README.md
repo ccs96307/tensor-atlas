@@ -1,6 +1,6 @@
 # Tensor Atlas
 
-[Open the explorer](https://ccs96307.github.io/tensor-atlas/)
+[Open the explorer](https://ccs96307.github.io/tensor-atlas/) · [Roadmap and TODO list](ROADMAP.md)
 
 Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start with the original Transformer as a baseline, then compare how different architecture families handle input, positions, attention, and output.
 
@@ -13,7 +13,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | [T5](https://ccs96307.github.io/tensor-atlas/?model=t5) | Encoder–decoder | Bucketed relative position bias and cross-attention |
 | [Mixtral](https://ccs96307.github.io/tensor-atlas/?model=mixtral) | Sparse MoE decoder | Per-token expert selection, routing weights, and combined expert output |
 
-Click **Run forward pass** to recompute the trace, then use the timeline or click an operation. The original Transformer and T5 have independent source text and decoder-prefix inputs. BERT exposes contextual vectors. Models with language-model heads expose next-token probabilities.
+Click **Run forward pass** to recompute the trace. Use **Model map** to follow the run across modules and **Operations** to inspect an individual tensor. An operation link opens the same model and tensor variant with sample inputs. Use **Export trace** to save a versioned JSON snapshot, including the executed inputs. **Import trace** reopens a compatible browser snapshot and labels sampled values. The original Transformer and T5 have independent source text and decoder-prefix inputs. BERT exposes contextual vectors. Models with language-model heads expose next-token probabilities.
 
 ## Run locally
 

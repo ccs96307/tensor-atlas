@@ -1,4 +1,6 @@
 import { models } from './models.mjs';
+import { modelTopology } from './model-map.mjs';
+import { browserRuntime, maxTraceBytes, restoreSnapshot, traceSnapshot } from './trace.mjs';
 import { displayToken } from './transformer.mjs';
 
 const icons = {
@@ -20,13 +22,14 @@ document.querySelectorAll('[data-icon]').forEach(e => { e.innerHTML = icon(e.dat
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
 const initialModel = () => models.find(entry => entry.id === new URL(location.href).searchParams.get('model')) ?? models[0];
-let model = initialModel(), result, current = 0, variant = 0, timer = null;
+let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null;
 const timeline = $('timeline'), tree = $('tree'), catalog = $('model-catalog');
 const prompt = $('prompt'), prefix = $('prefix'), error = $('prompt-error');
 const textEncoder = new TextEncoder();
 const selectedStep = () => model.steps[current];
 const selectedGroup = () => model.groups.find(group => group.key === selectedStep().group);
 const isLayer = group => typeof group.index === 'number';
+const map = $('model-map');
 
 for (const entry of models) {
   const link = create('a', 'model-link');
@@ -66,9 +69,10 @@ function jumpToGroup(key) {
   const first = model.steps.findIndex(item => item.group === key);
   const attention = model.steps.findIndex(item => item.group === key && item.tone === 'attention');
   select(attention < 0 ? first : attention);
+  setFlowView('operations');
 }
 
-function loadModel(entry) {
+function loadModel(entry, imported = null) {
   stop();
   model = entry;
   const { config } = model;
@@ -98,14 +102,110 @@ function loadModel(entry) {
   $('prefix-wrap').hidden = !config.seq2seq;
   $('prompt-label').textContent = config.seq2seq ? 'SOURCE TEXT' : 'INPUT TEXT';
   const invalid = validateInputs();
-  result = invalid ? model.run('Hello, world!', 'Hi') : model.run(prompt.value, prefix.value);
-  if (invalid) error.textContent += ' The explorer is showing the sample trace.';
+  if (imported) {
+    const { restored, snapshot } = imported;
+    result = { ids: restored.ids, trace: restored.trace, top: restored.top.map(token => ({ ...token, label: displayToken(token.id) })) };
+    runInputs = restored.inputs;
+    importedSnapshot = snapshot;
+    $('trace-error').hidden = true;
+    $('runtime-name').textContent = 'Imported ' + model.title + ' trace';
+  } else if (invalid) {
+    runForward('Hello, world!', 'Hi');
+    error.textContent += ' The explorer is showing the sample trace.';
+  } else runForward(prompt.value, prefix.value);
   timeline.max = String(model.steps.length - 1);
   drawTree();
+  drawModelMap();
   $('diagram').removeAttribute('data-group');
-  select(model.steps.findIndex(item => item.id === model.defaultStep));
+  const params = new URL(location.href).searchParams;
+  const linkedStep = model.steps.findIndex(item => item.id === params.get('step'));
+  const initialStep = model.steps.findIndex(item => item.id === model.defaultStep);
+  const linkedVariant = params.get('tensor');
+  select(linkedStep < 0 ? initialStep : linkedStep, linkedVariant);
+  setFlowView(linkedStep < 0 ? 'map' : 'operations');
   paintBlueprint();
 }
+
+
+function runForward(source, decoderPrefix) {
+  importedSnapshot = null;
+  $('trace-error').hidden = true;
+  $('runtime-name').textContent = 'Mini ' + model.title;
+  result = model.run(source, decoderPrefix);
+  runInputs = model.config.seq2seq ? { source, decoderPrefix } : { source };
+}
+
+function setFlowView(view) {
+  const showingMap = view === 'map';
+  map.hidden = !showingMap;
+  $('diagram').hidden = showingMap;
+  $('view-map').setAttribute('aria-pressed', String(showingMap));
+  $('view-ops').setAttribute('aria-pressed', String(!showingMap));
+  updateFlowLabel();
+}
+
+function updateFlowLabel() {
+  $('block-label').textContent = map.hidden ? selectedGroup().label.toUpperCase() : model.family.toUpperCase();
+}
+
+function drawModelMap() {
+  const topology = modelTopology(model);
+  map.replaceChildren();
+  const paths = create('div', 'map-paths');
+  paths.classList.toggle('paired', Boolean(topology.connection));
+  for (const lane of topology.lanes) {
+    const path = create('section', 'map-path');
+    path.append(create('h3', 'map-heading', lane.label));
+    const nodes = create('div', 'map-nodes');
+    lane.keys.forEach((key, index) => {
+      const group = model.groups.find(item => item.key === key);
+      if (index) nodes.append(create('span', 'connector'));
+      const button = create('button', 'map-node');
+      button.type = 'button';
+      button.dataset.mapGroup = key;
+      button.classList.toggle('map-memory', key === 'memory');
+      const symbol = create('span', 'glyph');
+      symbol.innerHTML = icon(group.icon);
+      button.append(symbol, create('span', '', group.label));
+      button.onclick = () => {
+        jumpToGroup(key);
+        $('view-ops').focus();
+      };
+      nodes.append(button);
+    });
+    path.append(nodes);
+    paths.append(path);
+  }
+  map.append(paths);
+  if (topology.connection) {
+    const connector = create('button', 'map-cross');
+    connector.type = 'button';
+    connector.append(create('span', '', 'Encoder memory'), create('span', 'map-cross-wire', 'K / V'),
+      create('span', '', 'All decoder layers'));
+    connector.setAttribute('aria-label', 'Inspect the first decoder cross-attention from encoder memory');
+    connector.onclick = () => {
+      stop();
+      select(model.steps.findIndex(step => step.id === topology.connection.steps[0]));
+      setFlowView('operations');
+      $('view-ops').focus();
+    };
+    map.append(connector);
+  }
+}
+
+function updateMap() {
+  const active = String(selectedStep().group);
+  map.querySelectorAll('[data-map-group]').forEach(button => {
+    const key = button.dataset.mapGroup;
+    const last = model.steps.findLastIndex(step => String(step.group) === key);
+    if (key === active) button.setAttribute('aria-current', 'step');
+    else button.removeAttribute('aria-current');
+    button.classList.toggle('complete', last < current);
+  });
+}
+
+$('view-map').onclick = () => setFlowView('map');
+$('view-ops').onclick = () => setFlowView('operations');
 
 
 function drawFlow() {
@@ -113,7 +213,7 @@ function drawFlow() {
   const group = selectedGroup();
   const diagram = $('diagram');
   const retain = document.activeElement?.dataset?.step;
-  $('block-label').textContent = group.label.toUpperCase();
+  updateFlowLabel();
   if (diagram.dataset.group !== String(group.key)) {
     diagram.replaceChildren();
     diagram.dataset.group = String(group.key);
@@ -200,7 +300,13 @@ function drawInspector() {
       const button = create('button', index === variant ? 'active' : '', value.label);
       button.type = 'button';
       button.setAttribute('aria-pressed', String(index === variant));
-      button.onclick = () => { stop(); variant = index; drawInspector(); panel.querySelectorAll('.variants button')[index].focus(); };
+      button.onclick = () => {
+        stop();
+        variant = index;
+        drawInspector();
+        updateStepLink();
+        panel.querySelectorAll('.variants button')[index].focus();
+      };
       variants.append(button);
     });
     header.append(variants);
@@ -226,7 +332,8 @@ function drawInspector() {
     const legend = create('div', 'legend');
     legend.append(create('span', '', tensor.attention ? '0' : '−' + limit.toFixed(2)), create('span', 'legend-bar'), create('span', '', tensor.attention ? '1' : '+' + limit.toFixed(2)));
     if (!tensor.attention) legend.children[1].style.background = 'linear-gradient(90deg,#86b7fb,#272044,#ddbdff)';
-    const sample = create('div', 'cell-value', shownRows < rows.length || shownCols < rows[0].length ? 'First ' + shownRows + ' rows × ' + shownCols + ' columns' : 'Select a cell to inspect its value');
+    const isSample = selected.truncated || shownRows < rows.length || shownCols < rows[0].length;
+    const sample = create('div', 'cell-value', isSample ? 'First ' + shownRows + ' rows × ' + shownCols + ' columns' : 'Select a cell to inspect its value');
     for (let row = 0; row < shownRows; row++) {
       for (let col = 0; col < shownCols; col++) {
         const value = rows[row][col];
@@ -272,15 +379,34 @@ function drawInspector() {
     output.append(list);
     panel.append(output);
   }
-  const source = create('div', 'code-card');
+  const source = create('div', 'code-card provenance');
+  source.append(create('div', 'micro', importedSnapshot ? 'IMPORTED TRACE · TENSOR PROVENANCE' : 'LIVE RUN · TENSOR PROVENANCE'));
+  source.append(create('p', 'provenance-copy', browserRuntime.engine + ' · ' + browserRuntime.weights + ' weights · ' + browserRuntime.tokenizer));
+  if (importedSnapshot) {
+    const revision = importedSnapshot.runtime.revision;
+    if (/^[a-f0-9]{40}$/.test(revision ?? '')) {
+      const file = model.id === 'llama' ? 'llama.mjs' : 'transformer.mjs';
+      source.append(sourceLink('Reported runtime revision ' + revision.slice(0, 7),
+        'https://github.com/ccs96307/tensor-atlas/blob/' + revision + '/dist/' + file, 'runtime-source'));
+    }
+  } else source.append(sourceLink('Executing browser code', model.implementation, 'runtime-source'));
   const baseline = model.id === 'transformer' && !tokens;
-  const link = create('a', 'code-line', item.code ?? (item.line ? 'modeling_' + model.id + '.py · L' + item.line : baseline ? 'Attention Is All You Need · §3' : 'Browser implementation'));
-  link.href = item.line ? model.reference + '#L' + item.line : baseline ? model.reference : model.implementation;
-  link.target = '_blank';
-  link.rel = 'noreferrer';
-  source.append(create('div', 'micro', item.line ? 'PYTORCH REFERENCE · L' + item.line : baseline ? 'ARCHITECTURE REFERENCE' : 'IMPLEMENTATION'), link);
+  if (item.line || baseline) {
+    const title = item.line ? item.code ?? 'modeling_' + model.id + '.py · L' + item.line : 'Attention Is All You Need · §3';
+    source.append(create('div', 'micro reference-label', item.line ? 'UPSTREAM PYTORCH REFERENCE · L' + item.line : 'ARCHITECTURE REFERENCE'));
+    source.append(sourceLink(title, model.reference + (item.line ? '#L' + item.line : ''), 'upstream-source'));
+  }
   panel.append(source);
 }
+
+function sourceLink(label, href, className) {
+  const link = create('a', 'code-line ' + className, label);
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noreferrer';
+  return link;
+}
+
 function drawRoutes(panel, routes) {
   const output = create('div', 'code-card');
   output.append(create('div', 'micro', 'SELECTED EXPERTS BY TOKEN'));
@@ -296,17 +422,84 @@ function drawRoutes(panel, routes) {
   panel.append(output);
 }
 
-function select(index) {
+function select(index, linkedVariant = null) {
   current = Math.max(0, Math.min(model.steps.length - 1, index));
-  variant = 0;
+  const variants = result.trace[selectedStep().id].variants;
+  variant = Math.max(0, variants?.findIndex(view => view.label === linkedVariant) ?? 0);
   timeline.value = String(current);
   timeline.setAttribute('aria-valuetext', selectedStep().label + ', step ' + (current + 1) + ' of ' + model.steps.length);
   $('step-label').textContent = pad(current + 1) + ' / ' + pad(model.steps.length);
   $('prev').disabled = current === 0;
   $('next').disabled = current === model.steps.length - 1;
   drawFlow();
+  updateMap();
   drawInspector();
+  updateStepLink();
 }
+function updateStepLink() {
+  const step = selectedStep();
+  const url = new URL(location.pathname, location.origin);
+  url.searchParams.set('model', model.id);
+  url.searchParams.set('step', step.id);
+  const selected = result.trace[step.id].variants?.[variant];
+  if (selected) url.searchParams.set('tensor', selected.label);
+  url.hash = 'explorer';
+  $('step-link').href = url.href;
+}
+
+$('copy-step').hidden = !navigator.clipboard?.writeText;
+$('copy-step').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('step-link').href);
+    $('inspector-status').textContent = 'Step link copied.';
+    $('copy-step').textContent = 'Copied';
+    setTimeout(() => { $('copy-step').textContent = 'Copy link'; }, 1600);
+  } catch {
+    $('inspector-status').textContent = 'Copy unavailable. Use the Step link.';
+    $('step-link').focus();
+  }
+};
+
+$('export-trace').onclick = () => {
+  const snapshot = importedSnapshot ?? traceSnapshot(model, result, runInputs);
+  const file = new Blob([JSON.stringify(snapshot, null, 2) + '\n'], { type: 'application/json' });
+  const url = URL.createObjectURL(file);
+  const link = create('a');
+  link.href = url;
+  link.download = 'tensor-atlas-' + model.id + '-trace.json';
+  link.click();
+  $('inspector-status').textContent = 'Trace snapshot downloaded.';
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+
+const traceFile = $('trace-file');
+$('import-trace').onclick = () => traceFile.click();
+traceFile.onchange = async () => {
+  const file = traceFile.files?.[0];
+  traceFile.value = '';
+  if (!file) return;
+  const message = $('trace-error');
+  try {
+    if (file.size > maxTraceBytes) throw new Error('Trace files may be up to 4 MiB.');
+    let snapshot;
+    try { snapshot = JSON.parse(await file.text()); }
+    catch { throw new Error('The selected file is not valid JSON.'); }
+    const restored = restoreSnapshot(models, snapshot);
+    prompt.value = restored.inputs.source;
+    if (restored.model.config.seq2seq) prefix.value = restored.inputs.decoderPrefix;
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.set('model', restored.model.id);
+    history.pushState(null, '', url);
+    loadModel(restored.model, { snapshot, restored });
+    $('inspector-status').textContent = 'Trace loaded for ' + restored.model.title + '.';
+  } catch (error) {
+    message.textContent = error.message;
+    message.hidden = false;
+  }
+};
+
+
 function togglePlay() {
   if (timer !== null) { stop(); return; }
   if (current === model.steps.length - 1) select(0);
@@ -348,7 +541,7 @@ $('run-form').onsubmit = event => {
   const invalid = validateInputs();
   if (invalid) { invalid.focus(); return; }
   stop();
-  result = model.run(prompt.value, prefix.value);
+  runForward(prompt.value, prefix.value);
   select(0);
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay();
 };
