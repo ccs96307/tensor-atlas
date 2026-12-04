@@ -1,4 +1,4 @@
-import { kimiSources, kimiVideoExample } from './kimi-k25.mjs';
+import { kimiCacheExample, kimiSources, kimiVideoCacheExample, kimiVideoExample } from './kimi-k25.mjs';
 import { mountArchitectureIndex } from './architecture-index.mjs';
 import { models } from './models.mjs';
 import { modelTopology } from './model-map.mjs';
@@ -28,11 +28,14 @@ function initialModel() {
   const alias = { qwen: 'qwen3', kimi: 'kimi_k2', 'glm-4': 'glm', 'kimi-k2.5': 'kimi_k25' };
   return models.find(entry => entry.id === (Object.hasOwn(alias, id) ? alias[id] : id)) ?? models[0];
 }
-let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null;
+let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null, renderedRound = null;
 const timeline = $('timeline'), tree = $('tree'), catalog = $('model-catalog');
 const prompt = $('prompt'), prefix = $('prefix'), error = $('prompt-error');
 const textEncoder = new TextEncoder();
 const selectedStep = () => model.steps[current];
+const activeRound = () => selectedStep().round ?? 0;
+const roundSteps = () => result.rounds ? model.steps.filter(step => step.round === activeRound()) : model.steps;
+const visibleGroups = () => model.groups.filter(group => roundSteps().some(step => step.group === group.key));
 const selectedGroup = () => model.groups.find(group => group.key === selectedStep().group);
 const isLayer = group => typeof group.index === 'number';
 const map = $('model-map');
@@ -40,7 +43,11 @@ const isMediaToken = id => model.config.multimodal && id === model.config.mediaT
 const shownToken = id => isMediaToken(id) ? '⟨' + model.config.media.toUpperCase() + '⟩' : displayToken(id);
 const activeAdapter = () => pytorchAdapters[model.id];
 const isPyTorch = () => Boolean(importedSnapshot && activeAdapter()?.kind === importedSnapshot.runtime.kind);
-const exampleKey = () => model.config.media === 'video' ? kimiVideoExample : activeAdapter().example;
+function exampleKey() {
+  const video = model.config.media === 'video';
+  if (model.config.cacheReplay) return video ? kimiVideoCacheExample : kimiCacheExample;
+  return video ? kimiVideoExample : activeAdapter().example;
+}
 const isExample = () => isPyTorch() && new URL(location.href).searchParams.get('example') === exampleKey();
 
 for (const entry of models) {
@@ -63,7 +70,7 @@ addEventListener('popstate', loadLocation);
 
 function drawTree() {
   tree.replaceChildren();
-  for (const group of model.groups) {
+  for (const group of visibleGroups()) {
     if (group.section) tree.append(create('div', 'tree-label', group.section));
     const button = create('button');
     button.type = 'button';
@@ -78,9 +85,10 @@ function drawTree() {
 
 function jumpToGroup(key) {
   stop();
-  const first = model.steps.findIndex(item => item.group === key);
-  const attention = model.steps.findIndex(item => item.group === key && item.tone === 'attention');
-  select(attention < 0 ? first : attention);
+  const steps = roundSteps().filter(item => item.group === key);
+  const target = result.rounds ? steps.find(item => item.cacheAction === (activeRound() ? 'read' : 'write')) :
+    steps.find(item => item.tone === 'attention');
+  select(model.steps.indexOf(target ?? steps[0]));
   setFlowView('operations');
 }
 
@@ -118,7 +126,7 @@ function loadModel(entry, imported = null) {
   const invalid = validateInputs();
   if (imported) {
     const { restored, snapshot } = imported;
-    result = { ids: restored.ids, trace: restored.trace, top: restored.top.map(token => ({ ...token, label: shownToken(token.id) })) };
+    result = { ids: restored.ids, trace: restored.trace, top: restored.top, rounds: restored.rounds };
     runInputs = restored.inputs;
     importedSnapshot = snapshot;
     $('trace-error').hidden = true;
@@ -129,9 +137,8 @@ function loadModel(entry, imported = null) {
   } else runForward(prompt.value, prefix.value);
   updateRuntimeControls();
   timeline.max = String(model.steps.length - 1);
-  drawTree();
-  drawModelMap();
-  $('diagram').removeAttribute('data-group');
+  renderedRound = null;
+  drawGenerationNav();
   const params = new URL(location.href).searchParams;
   const linkedStep = model.steps.findIndex(item => item.id === params.get('step'));
   const defaultStep = model.steps.findIndex(item => item.id === model.defaultStep);
@@ -160,7 +167,8 @@ function updateRuntimeControls() {
   examples.hidden = !(captured && model.config.multimodal);
   examples.replaceChildren();
   if (!examples.hidden) {
-    for (const [key, label] of [[activeAdapter().example, 'Image + text'], [kimiVideoExample, 'Video + text']]) {
+    for (const [key, label] of [[activeAdapter().example, 'Image + text'], [kimiVideoExample, 'Video + text'],
+      [kimiCacheExample, 'Image KV cache'], [kimiVideoCacheExample, 'Video KV cache']]) {
       const link = create('a', '', label);
       link.href = '?model=' + model.id + '&example=' + key + '#explorer';
       if (key === exampleKey()) link.setAttribute('aria-current', 'true');
@@ -179,6 +187,7 @@ function updateRuntimeControls() {
       'CPU · eager attention',
       'random weights (seed ' + runtime.seed + ')',
       'UTF-8 bytes',
+      ...(result.rounds ? ['DynamicCache · greedy decode'] : []),
     ].join(' · ');
   }
 }
@@ -206,11 +215,11 @@ function updateFlowLabel() {
 }
 
 function drawModelMap() {
-  const topology = modelTopology(model);
+  const topology = modelTopology(model, activeRound());
   map.replaceChildren();
   const paths = create('div', 'map-paths');
   paths.classList.toggle('paired', Boolean(topology.connection));
-  paths.classList.toggle('multimodal-paths', Boolean(model.config.multimodal));
+  paths.classList.toggle('multimodal-paths', Boolean(model.config.multimodal && !activeRound()));
   for (const lane of topology.lanes) {
     const path = create('section', 'map-path');
     if (model.config.multimodal && lane.keys[0] === 'fusion') path.classList.add('map-fused');
@@ -256,7 +265,7 @@ function updateMap() {
   const active = String(selectedStep().group);
   map.querySelectorAll('[data-map-group]').forEach(button => {
     const key = button.dataset.mapGroup;
-    const last = model.steps.findLastIndex(step => String(step.group) === key);
+    const last = model.steps.indexOf(roundSteps().findLast(step => String(step.group) === key));
     if (key === active) button.setAttribute('aria-current', 'step');
     else button.removeAttribute('aria-current');
     button.classList.toggle('complete', last < current);
@@ -280,9 +289,9 @@ function drawFlow() {
     before.className = 'flow-caption';
     const mediaLabel = model.config.media?.toUpperCase();
     const multimodalBefore = {
-      text: 'PROMPT + ' + mediaLabel + ' PLACEHOLDERS', image: 'INPUT ' + mediaLabel, v1: 'PATCH EMBEDDINGS',
+      text: activeRound() ? 'ONE GENERATED TOKEN' : 'PROMPT + ' + mediaLabel + ' PLACEHOLDERS', image: 'INPUT ' + mediaLabel, v1: 'PATCH EMBEDDINGS',
       v2: 'CONTEXTUALIZED PATCHES', projector: 'VISION HIDDEN STATE', fusion: 'TEXT EMBEDDINGS + PROJECTED FEATURES',
-      d1: 'FUSED SEQUENCE',
+      d1: activeRound() ? 'NEW TOKEN + CACHED PREFIX' : 'FUSED SEQUENCE',
     };
     before.textContent = (model.config.multimodal ? multimodalBefore[group.key] : null) ?? (group.key === 'input' ? 'INPUT TEXT' : group.key === 'decoder-input' ? 'DECODER PREFIX' : group.key === 'output' ? 'FINAL HIDDEN STATE' : 'INPUT HIDDEN STATE');
     diagram.append(before);
@@ -297,7 +306,7 @@ function drawFlow() {
         column.append(residual);
       }
     }
-    const visible = model.steps.filter(item => item.group === group.key);
+    const visible = roundSteps().filter(item => item.group === group.key);
     for (const [i, item] of visible.entries()) {
       if (i) {
         const connector = document.createElement('div');
@@ -347,7 +356,10 @@ function create(tag, className, text) {
 }
 function drawInspector() {
   const item = selectedStep(), tensor = result.trace[item.id];
-  const tokens = tensor.tokens ?? (item.id === 'tokens' ? result.ids : null);
+  const operation = item.operation ?? item.id;
+  const tokens = tensor.tokens ?? (operation === 'tokens' ? result.ids : null);
+  const round = result.rounds?.[activeRound()];
+  const prior = activeRound() ? result.rounds[activeRound() - 1] : null;
   const selected = tensor.variants?.[variant] ?? tensor;
   const panel = $('inspector');
   panel.replaceChildren();
@@ -366,6 +378,12 @@ function drawInspector() {
   if (model.config.multimodal && (item.id === model.config.media + '-mask' || item.id === 'fusion')) {
     panel.append(create('p', 'capture-layout image-slots', 'Rows 1–' + (model.config.reservedTokens - 1) +
       ' · ' + model.config.media + ' positions (zero-based)'));
+  }
+  if (item.cacheAction) {
+    const detail = item.cacheAction === 'read' ? 'Stored prefix · ' + prior.cacheLength + ' rows' :
+      item.cacheAction === 'write' ? (prior ? 'New row · position ' + prior.cacheLength : 'Initial write · ' + round.cacheLength + ' rows') :
+        (prior ? prior.cacheLength + ' reused rows + 1 new row' : round.cacheLength + ' rows from prefill');
+    panel.append(create('p', 'capture-layout cache-tensor-note', detail + ' · positions are zero-based'));
   }
   const view = create('div', 'inspector-view');
   const header = create('div', 'visual-head');
@@ -423,12 +441,15 @@ function drawInspector() {
       for (let col = 0; col < shownCols; col++) {
         const value = rows[row][col];
         const amount = temporalAttention ? (value - floor) / Math.max(1e-9, limit - floor) : Math.abs(Number(value)) / limit;
-        const masked = tensor.attention && tensor.causal !== false && col > row;
+        const masked = tensor.attention && tensor.causal !== false && col > row + (prior?.cacheLength ?? 0);
         const framePair = temporalAttention ? ' · frame ' + (Math.floor(row / 8) + 1) + ' → ' + (Math.floor(col / 8) + 1) : '';
-        const label = '[' + row + ', ' + col + '] = ' + (selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value) + (masked ? ' (masked)' : '') + framePair;
+        const rowPosition = row + (item.cacheAction === 'write' ? prior?.cacheLength ?? 0 : 0);
+        const label = (item.cacheAction ? 'Position ' + rowPosition + ' · feature ' + col : '[' + row + ', ' + col + ']') + ' = ' + (selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value) + (masked ? ' (masked)' : '') + framePair;
         const cell = create('button', 'tensor-cell');
         cell.type = 'button';
-        if (['embed', model.config.media + '-mask', 'fusion'].includes(item.id) && isMediaToken(result.ids[row])) {
+        if (prior && (item.cacheAction === 'write' || (item.cacheAction === 'reuse' && row >= prior.cacheLength) ||
+            (tensor.attention && col === prior.cacheLength))) cell.classList.add('cache-new-cell');
+        if (['embed', model.config.media + '-mask', 'fusion'].includes(item.id) && !activeRound() && isMediaToken(result.ids[row])) {
           cell.classList.add('image-cell');
         }
         if (temporalAttention) {
@@ -458,18 +479,19 @@ function drawInspector() {
   }
   panel.append(view);
   if (tensor.routes) drawRoutes(panel, tensor.routes);
-  if (item.id === 'head') {
+  if (operation === 'head') {
     const output = create('div', 'code-card');
     output.append(create('div', 'micro', 'TOP 5 NEXT TOKENS'));
     const list = create('div', 'ranking');
     list.style.marginTop = '8px';
-    for (const token of result.top) {
+    for (const token of round?.nextTokens ?? result.top) {
+      const label = token.label ?? shownToken(token.id);
       const row = create('div', 'rank');
       const progress = create('progress');
       progress.max = 1;
       progress.value = token.p;
-      progress.setAttribute('aria-label', 'Probability of ' + token.label);
-      row.append(create('span', '', token.label), progress, create('span', '', (token.p * 100).toFixed(2) + '%'));
+      progress.setAttribute('aria-label', 'Probability of ' + label);
+      row.append(create('span', '', label), progress, create('span', '', (token.p * 100).toFixed(2) + '%'));
       list.append(row);
     }
     output.append(list);
@@ -566,13 +588,44 @@ function drawRoutes(panel, routes) {
   const list = create('div', 'route-list');
   routes.forEach((experts, position) => {
     const row = create('div', 'route-row');
-    row.append(create('span', 'route-position', pad(position) + ' · ' + shownToken(result.ids[position])));
+    row.append(create('span', 'route-position', pad(position + (activeRound() ? result.rounds[activeRound() - 1].cacheLength : 0)) + ' · ' +
+      shownToken(activeRound() ? result.rounds[activeRound() - 1].nextTokens[0].id : result.ids[position])));
     experts.forEach(expert => row.append(create('span', 'route-expert',
       'E' + (expert.id + 1) + ' · ' + (model.config.multimodal ? expert.weight.toFixed(4) + '×' : (expert.weight * 100).toFixed(1) + '%'))));
     list.append(row);
   });
   output.append(list);
   panel.append(output);
+}
+
+function drawGenerationNav() {
+  const strip = $('generation-nav');
+  const controls = $('generation-rounds');
+  controls.replaceChildren();
+  strip.hidden = !result.rounds;
+  result.rounds?.forEach((round, index) => {
+    const button = create('button', 'generation-round');
+    button.type = 'button';
+    const token = index ? result.rounds[index - 1].nextTokens[0].id : null;
+    const label = index ? 'Decode ' + index : 'Prefill';
+    button.setAttribute('aria-label', label);
+    button.append(create('strong', '', label), create('small', '', token === null ? round.cacheLength + ' positions' : shownToken(token) + ' · ID ' + token));
+    button.onclick = () => {
+      stop();
+      select(model.steps.findIndex(step => step.round === index));
+    };
+    controls.append(button);
+  });
+}
+
+function updateGenerationNav() {
+  if (!result.rounds) return;
+  const index = activeRound(), round = result.rounds[index];
+  Array.from($('generation-rounds').children).forEach((button, i) => {
+    if (i === index) button.setAttribute('aria-current', 'step');
+    else button.removeAttribute('aria-current');
+  });
+  $('generation-growth').textContent = (index ? round.cacheLength - 1 : 0) + ' → ' + round.cacheLength + ' positions per layer';
 }
 
 function select(index, linkedVariant = null) {
@@ -584,6 +637,13 @@ function select(index, linkedVariant = null) {
   $('step-label').textContent = pad(current + 1) + ' / ' + pad(model.steps.length);
   $('prev').disabled = current === 0;
   $('next').disabled = current === model.steps.length - 1;
+  if (renderedRound !== activeRound()) {
+    renderedRound = activeRound();
+    drawTree();
+    drawModelMap();
+    $('diagram').removeAttribute('data-group');
+  }
+  updateGenerationNav();
   drawFlow();
   updateMap();
   drawInspector();
@@ -593,7 +653,7 @@ function updateStepLink() {
   const step = selectedStep();
   const url = new URL(location.pathname, location.origin);
   url.searchParams.set('model', model.id);
-  if (isExample() || model.config.media === 'video') url.searchParams.set('example', exampleKey());
+  if (isExample() || model.config.cacheReplay || model.config.media === 'video') url.searchParams.set('example', exampleKey());
   url.searchParams.set('step', step.id);
   const selected = result.trace[step.id].variants?.[variant];
   if (selected) url.searchParams.set('tensor', selected.label);

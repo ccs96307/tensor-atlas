@@ -94,7 +94,7 @@ python capture/kimi_k25_trace.py --image photo.png --prompt "What is in this ima
 python -m unittest discover -s capture -p test_kimi_k25_trace.py
 ```
 
-Open **Import trace**, select the JSON, and use the timeline, arrow buttons, or **Replay PyTorch trace**. The trace includes the resized 16 × 16 RGB image and the tensor samples. Keep that in mind if you share a trace. Use the model map to follow both paths into fusion, and select a heatmap cell to read the captured value. The exporter accepts one image and up to 35 UTF-8 prompt bytes. It uses a reduced configuration with seeded random weights and captures image + text prefill. The rendered top-five tokens demonstrate vocabulary projection. Generation with KV cache remains on the roadmap.
+Open **Import trace**, select the JSON, and use the timeline, arrow buttons, or **Replay PyTorch trace**. The trace includes the resized 16 × 16 RGB image and the tensor samples. Keep that in mind if you share a trace. Use the model map to follow both paths into fusion, and select a heatmap cell to read the captured value. The exporter accepts one image and up to 35 UTF-8 prompt bytes. It uses a reduced configuration with seeded random weights and captures image + text prefill. The rendered top-five tokens demonstrate vocabulary projection. For token-by-token generation, use the cache examples below.
 
 Omit `--image` to use the built-in image. Run `python capture/kimi_k25_trace.py --output dist/kimi_k25-pytorch-example.json` to regenerate the example.
 
@@ -108,6 +108,26 @@ python capture/kimi_k25_trace.py --video --output dist/kimi_k25-video-pytorch-ex
 ```
 
 Use **Import trace** to open a capture. The **Image + text** and **Video + text** links switch between the bundled examples.
+
+### Replay Kimi K2.5 KV cache
+
+[Image + text cache replay](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-cache-pytorch#explorer) · [Video + text cache replay](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-video-cache-pytorch#explorer)
+
+The generation strip jumps between prefill and individual decode rounds. The timeline can also play all operations in order. In each decoder layer, **Read cached prefix** shows the previous round’s rows, **Write new cache rows** shows the values being appended, and **Reuse cache in MLA** shows both sets of rows as they enter MLA expansion. Select **KV latent** or **Rotary key** to inspect either stored tensor. Cache and position reads have exact source links, and each decode query’s attention view spans all cached positions.
+
+The captures use a miniature random-weight model, batch size 1, CPU eager attention, and Transformers DynamicCache. Each of the one to four fixed decode rounds feeds back the highest-scoring token from the previous round. The cache stores the compressed latent features and the rotary key. MLA expands them for attention after each cache update.
+
+```sh
+python capture/kimi_k25_trace.py --image photo.png --prompt "Describe this image." --decode-steps 3 --output image-cache.json
+python capture/kimi_k25_trace.py --clip animation.gif --prompt "What moves?" --decode-steps 3 --output video-cache.json
+```
+
+To regenerate the bundled cache runs:
+
+```sh
+python capture/kimi_k25_trace.py --prompt "Describe this image." --decode-steps 3 --output dist/kimi_k25-cache-pytorch-example.json
+python capture/kimi_k25_trace.py --video --decode-steps 3 --output dist/kimi_k25-video-cache-pytorch-example.json
+```
 
 ## Add an architecture
 

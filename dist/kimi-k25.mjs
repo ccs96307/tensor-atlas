@@ -1,6 +1,7 @@
 const upstream = id => 'https://github.com/huggingface/transformers/blob/v5.25.1/src/transformers/models/' + id + '/modeling_' + id + '.py';
 export const kimiSources = {
   kimi: { name: 'modeling_kimi_k25.py', url: upstream('kimi_k25') },
+  cache: { name: 'cache_utils.py', url: 'https://github.com/huggingface/transformers/blob/v5.25.1/src/transformers/cache_utils.py' },
   text: { name: 'modeling_deepseek_v3.py', url: upstream('deepseek_v3') },
 };
 export const imageToken = 259;
@@ -8,10 +9,13 @@ const videoToken = 260;
 const videoFrames = 3;
 const patchesPerFrame = 8;
 export const kimiVideoExample = 'kimi_k25-video-pytorch';
+export const kimiCacheExample = 'kimi_k25-cache-pytorch';
+export const kimiVideoCacheExample = 'kimi_k25-video-cache-pytorch';
 export const kimiAdapter = {
-  kind: 'hf-kimi_k25-pytorch', example: 'kimi_k25-pytorch', extraExamples: [kimiVideoExample], className: 'Kimi_K25ForConditionalGeneration',
+  kind: 'hf-kimi_k25-pytorch', example: 'kimi_k25-pytorch', extraExamples: [kimiVideoExample, kimiCacheExample, kimiVideoCacheExample], className: 'Kimi_K25ForConditionalGeneration',
   transformersVersion: '5.25.1', multimodal: true, routeScale: 2.827,
   sourceHash: '855a1ffa5ee8c44708dde8b8e8d6d7f3e33b229dec4897506d450f18dfe502e3',
+  cacheSourceHash: '3b3a1f2bcddf9c1a125ead1e6c75b374787a1d0a06e681c3900a8a9551a24e27',
   textSourceHash: '5d7d49e04ff97409400f186879f3464beb6bd2c5a4a562426ebb6e142a331a2e',
 };
 
@@ -207,14 +211,17 @@ export function validateKimiStep(expected, raw, tensor, n) {
   verify(raw, tensor, contract);
   if ((tensor.variants?.length ?? 0) !== (contract.variants?.length ?? 0) ||
       (tensor.attention ? tensor.causal : undefined) !== contract.causal ||
-      Boolean(tensor.routes) !== (expected.id === 'd2-router')) {
+      Boolean(tensor.routes) !== ((expected.operation ?? expected.id) === 'd2-router')) {
     throw new Error('Invalid Kimi K2.5 tensor variants.');
   }
   contract.variants?.forEach((variant, index) => {
     if (tensor.variants[index].label !== variant.label) throw new Error('Invalid Kimi K2.5 tensor variant.');
     verify(raw.variants[index], tensor.variants[index], variant);
   });
-  if (contract.preview && (!same(tensor.rows, tensor.variants[0].rows) ||
+  if (contract.layout === 'cache' && !same(tensor.rows, tensor.variants[0].rows)) {
+    throw new Error('Invalid cache latent view.');
+  }
+  if (contract.layout === 'attention' && contract.preview && (!same(tensor.rows, tensor.variants[0].rows) ||
       !tensor.variants.every(head => head.rows.every(row => Math.abs(row.reduce((sum, value) => sum + value, 0) - 1) < 1e-5)))) {
     throw new Error('Invalid cross-frame attention weights.');
   }

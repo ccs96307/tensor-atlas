@@ -79,3 +79,48 @@ test('Kimi K2.5 video rejects inconsistent frames, merge tensors and example pro
   corrupt((_, step) => { step('vision-merge').variants[3].values[0][0] += 1; }, /weighted frame features/);
   corrupt((_, step) => { step('fusion').capture.line = 698; }, /provenance/);
 });
+
+const cachedFixtures = await Promise.all(['kimi_k25-cache', 'kimi_k25-video-cache'].map(async id =>
+  JSON.parse(await readFile(new URL('../dist/' + id + '-pytorch-example.json', import.meta.url)))));
+
+test('Kimi K2.5 replays multimodal prefill and every greedy decode cache round', () => {
+  for (const fixture of cachedFixtures) {
+    const { model, trace, ids, rounds } = restoreSnapshot(models, fixture);
+    const n = ids.length;
+    assert(model.config.cacheReplay);
+    assert.deepEqual(rounds.map(round => round.cacheLength), [n, n + 1, n + 2, n + 3]);
+    assert.deepEqual(modelTopology(model, 2).lanes[0].keys, ['text', 'd1', 'd2', 'output']);
+    assert.equal(trace['d1-cache-write'].capture.file, 'cache');
+    assert.equal(trace['d1-cache-reuse'].capture.line, 448);
+    assert.deepEqual(trace['d1-cache-write'].dims, [1, 1, n, 8]);
+    assert.equal(trace['d1-cache-read'], undefined);
+    for (let index = 1; index < rounds.length; index++) {
+      const prefix = 'decode-' + index + '-';
+      const previous = index === 1 ? '' : 'decode-' + (index - 1) + '-';
+      assert.deepEqual(trace[prefix + 'tokens'].tokens, [rounds[index - 1].nextTokens[0].id]);
+      assert.deepEqual(trace[prefix + 'positions'].rows, [[n + index - 1]]);
+      assert.deepEqual(trace[prefix + 'd1-attn'].dims, [1, 4, 1, n + index]);
+      assert(trace[prefix + 'd1-attn'].variants[0].rows[0].at(-1) > 0);
+      assert.equal(trace[prefix + 'pixels'], undefined);
+      for (const group of ['d1', 'd2']) {
+        assert.deepEqual(trace[prefix + group + '-cache-read'].rows, trace[previous + group + '-cache-reuse'].rows);
+        assert.deepEqual(trace[prefix + group + '-cache-reuse'].rows.at(-1), trace[prefix + group + '-cache-write'].rows[0]);
+        assert.equal(trace[prefix + group + '-cache-reuse'].variants[1].dims.at(-1), 4);
+      }
+    }
+  }
+});
+
+test('Kimi K2.5 rejects cache prefixes, appends or decode positions inconsistent with the captured run', () => {
+  const mutate = (modify, reason) => {
+    const snapshot = structuredClone(cachedFixtures[0]);
+    modify(snapshot, id => snapshot.steps.find(step => step.id === id));
+    assert.throws(() => restoreSnapshot(models, snapshot), reason);
+  };
+  mutate(s => { s.runtime.cacheSourceSha256 = ''; }, /runtime/);
+  mutate(s => { s.generation.rounds[1].cacheLength++; }, /timeline/);
+  mutate((_, step) => { step('decode-2-positions').values[0][0]++; }, /decoder positions/);
+  mutate((_, step) => { step('decode-1-d1-cache-read').variants[1].values[0][0] += 1; }, /cache read/);
+  mutate((_, step) => { step('decode-2-d2-cache-write').variants[1].values[0][0] += 1; }, /cache reused/);
+  mutate((_, step) => { step('decode-3-tokens').tokens[0] = 0; }, /recorded input tensor/);
+});

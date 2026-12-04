@@ -1,3 +1,4 @@
+import { generationModel, validateGenerationTrace } from './kimi-k25-cache.mjs';
 import { kimiAdapter, kimiVideoModel, validKimiMedia, validateKimiFusion, validateKimiStep } from './kimi-k25.mjs';
 import { encoderAdapters, encoderCaptureStep } from './encoder-adapters.mjs';
 import { capturedAdapters } from './captured-families.mjs';
@@ -206,12 +207,13 @@ function validateCapturedFamilyStep(expected, raw, tensor, length) {
   if (expected.layout === 'tokens' && !tensor.tokens) throw new Error('Captured input tokens are missing.');
 }
 
-function validPyTorchRuntime(runtime, adapter) {
+function validPyTorchRuntime(runtime, adapter, cached) {
   return runtime.engine === 'PyTorch' &&
     typeof runtime.torchVersion === 'string' && /^2\.7\.1(?:\+[a-z0-9.]{1,24})?$/.test(runtime.torchVersion) &&
     runtime.transformersVersion === (adapter.transformersVersion ?? '4.53.3') && runtime.sourceSha256 === adapter.sourceHash &&
     (!adapter.textSourceHash || runtime.textSourceSha256 === adapter.textSourceHash) &&
-    runtime.attentionBackend === 'eager' && runtime.device === 'cpu' && runtime.useCache === false &&
+    runtime.attentionBackend === 'eager' && runtime.device === 'cpu' && runtime.useCache === cached &&
+    (!cached || (adapter.cacheSourceHash && runtime.cacheSourceSha256 === adapter.cacheSourceHash)) &&
     runtime.weights === 'seeded-random' && runtime.tokenizer === 'utf8-bytes' &&
     Number.isInteger(runtime.seed) && runtime.seed >= 0 && runtime.seed <= 2 ** 32 - 1;
 }
@@ -219,11 +221,12 @@ function validPyTorchRuntime(runtime, adapter) {
 export function restoreSnapshot(models, snapshot) {
   if (snapshot?.format !== 'tensor-atlas-trace' || snapshot.version !== 1) throw new Error('Unsupported Tensor Atlas trace format or version.');
   const registered = models.find(entry => entry.id === snapshot.model?.id);
-  const model = registered?.id === 'kimi_k25' && snapshot.inputs?.video !== undefined ? kimiVideoModel : registered;
+  let model = registered?.id === 'kimi_k25' && snapshot.inputs?.video !== undefined ? kimiVideoModel : registered;
   if (!model) throw new Error('This model is not supported by the explorer.');
   const adapter = pytorchAdapters[model.id];
   const upstream = adapter && snapshot.runtime?.kind === adapter.kind;
-  if (upstream ? !validPyTorchRuntime(snapshot.runtime, adapter) : snapshot.runtime?.kind !== browserRuntime.kind || model.captureOnly) {
+  const cached = snapshot.generation !== undefined;
+  if (upstream ? !validPyTorchRuntime(snapshot.runtime, adapter, cached) : cached || snapshot.runtime?.kind !== browserRuntime.kind || model.captureOnly) {
     throw new Error('This trace runtime or source version is not supported.');
   }
   const inputs = snapshot.inputs;
@@ -245,6 +248,9 @@ export function restoreSnapshot(models, snapshot) {
         [0, ...(adapter.multimodal ? Array(model.config.reservedTokens - 1).fill(model.config.mediaToken) : []), ...sourceBytes];
     if (JSON.stringify(snapshot.tokens) !== JSON.stringify(expectedIds)) throw new Error('PyTorch input IDs do not match the recorded prompt.');
   }
+  const validRankings = rankings => Array.isArray(rankings) && rankings.length === (model.config.bert ? 0 : 5) &&
+    rankings.every(item => isToken(item?.id) && isProbability(item.p));
+  if (cached) model = generationModel(model, snapshot.generation, snapshot.tokens, validRankings);
   if (!Array.isArray(snapshot.steps) || snapshot.steps.length !== model.steps.length) throw new Error('Trace steps do not match this model.');
 
   const trace = {};
@@ -273,7 +279,7 @@ export function restoreSnapshot(models, snapshot) {
       tensor.causal = step.attention.causal;
     }
     if (step.routes !== undefined) {
-      if (!model.config.experts || !Array.isArray(step.routes) || step.routes.length !== snapshot.tokens.length ||
+      if (!model.config.experts || !Array.isArray(step.routes) || step.routes.length !== (expected.queries ?? snapshot.tokens.length) ||
           !step.routes.every(routes => Array.isArray(routes) && routes.length === 2 && routes.every(
             expert => Number.isInteger(expert?.id) && expert.id >= 0 && expert.id < model.config.experts && Number.isFinite(expert.weight) && expert.weight >= 0 && expert.weight <= (adapter?.routeScale ?? 1)))) {
         throw new Error('Invalid expert routing data.');
@@ -281,14 +287,16 @@ export function restoreSnapshot(models, snapshot) {
       tensor.routes = step.routes;
     }
     if (upstream) {
-      if (adapter.multimodal) validateKimiStep(expected, step, tensor, snapshot.tokens.length);
+      if (adapter.multimodal) validateKimiStep(expected, step, tensor, expected.queries ?? snapshot.tokens.length);
       else if (adapter.encoder) {
         const contract = encoderCaptureStep(model, expected, snapshot.tokens.length, decoderIds?.length);
         validateCapturedFamilyStep(contract, step, tensor, snapshot.tokens.length);
       } else if (model.captureOnly) validateCapturedFamilyStep(expected, step, tensor, snapshot.tokens.length);
       else validatePyTorchStep(model, adapter, step, tensor, snapshot.tokens.length);
 
-      const ids = step.id === 'tokens' ? snapshot.tokens : step.id === 'dec-tokens' ? decoderIds : null;
+      const ids = expected.round && expected.operation === 'tokens' ?
+        [snapshot.generation.rounds[expected.round - 1].nextTokens[0].id] :
+        step.id === 'tokens' ? snapshot.tokens : step.id === 'dec-tokens' ? decoderIds : null;
       if (ids && (JSON.stringify(tensor.tokens) !== JSON.stringify(ids) ||
           !tensor.rows[0].every((id, index) => id === ids[index]))) {
         throw new Error('The recorded input tensor does not match the trace tokens.');
@@ -300,7 +308,8 @@ export function restoreSnapshot(models, snapshot) {
   if (adapter?.multimodal) validateKimiFusion(trace, inputs, snapshot.tokens, model.config);
 
   const rankings = snapshot.output?.nextTokens;
-  if (!Array.isArray(rankings) || rankings.length !== (model.config.bert ? 0 : 5) ||
-      !rankings.every(item => isToken(item?.id) && isProbability(item.p))) throw new Error('Invalid output rankings.');
-  return { model, inputs, trace, ids: snapshot.tokens, top: rankings.map(({ id, p }) => ({ id, p })) };
+  if (!validRankings(rankings)) throw new Error('Invalid output rankings.');
+  if (cached) validateGenerationTrace(trace, snapshot.generation, rankings, snapshot.tokens.length);
+  return { model, inputs, trace, ids: snapshot.tokens, top: rankings.map(({ id, p }) => ({ id, p })),
+    ...(cached ? { rounds: snapshot.generation.rounds } : {}) };
 }

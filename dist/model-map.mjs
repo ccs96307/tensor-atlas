@@ -1,4 +1,7 @@
-export function modelTopology(model) {
+export function modelTopology(model, round = 0) {
+  if (model.config.cacheReplay && round > 0) {
+    return { lanes: [{ label: 'Single token · cached decoder', keys: ['text', 'd1', 'd2', 'output'] }], connection: null };
+  }
   const keys = model.groups.map(group => group.key);
   if (model.config.multimodal) {
     return {

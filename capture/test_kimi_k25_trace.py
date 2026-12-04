@@ -45,6 +45,36 @@ class KimiK25CaptureTest(unittest.TestCase):
         self.assertFalse(attention["truncated"])
         self.assertGreater(attention["variants"][0]["values"][0][23], 0)
 
+    @torch.inference_mode()
+    def test_cached_image_and_video_match_full_prefix_recomputation(self):
+        for video in (False, True):
+            with self.subTest(video=video):
+                arguments = (media_inputs(video_frames(None), VIDEO_HEIGHT, "影片", video=True)
+                             if video else inputs_for(input_image(None), "圖"))
+                model = model_for(42, frames=3 if video else 1)
+                steps, cached = record(model, {**arguments, "use_cache": True})
+                ids = arguments["input_ids"]
+                self.assertFalse(any(step["id"].endswith("-cache-read") for step in steps))
+                for _ in range(4):
+                    past = ids.shape[1]
+                    previous = [(layer.keys.clone(), layer.values.clone()) for layer in cached.cache.layers]
+                    token = cached.logits[:, -1].argmax(dim=-1, keepdim=True)
+                    ids = torch.cat((ids, token), dim=1)
+                    trace, cached = record(model, {"input_ids": token, "cache": cached.cache, "use_cache": True})
+                    recomputed = model(**{**arguments, "input_ids": ids, "use_cache": False})
+                    torch.testing.assert_close(cached.logits[:, -1], recomputed.logits[:, -1])
+                    self.assertEqual(cached.cache.get_seq_length(), past + 1)
+                    self.assertFalse(any(step["group"] == "image" for step in trace))
+                    observed = {step["id"]: step for step in trace}
+                    self.assertEqual(observed["positions"]["values"], [[past]])
+                    for i, (old, layer) in enumerate(zip(previous, cached.cache.layers, strict=True), 1):
+                        for key, value in zip(old, (layer.keys, layer.values), strict=True):
+                            torch.testing.assert_close(value[:, :, :-1], key, rtol=0, atol=0)
+                        self.assertEqual(observed[f"d{i}-attn"]["shape"], [1, 4, 1, past + 1])
+                        self.assertEqual(observed[f"d{i}-cache-read"]["values"], old[0][0, 0].tolist())
+                        self.assertEqual(observed[f"d{i}-cache-write"]["values"], layer.keys[0, 0, -1:].tolist())
+                        self.assertEqual(observed[f"d{i}-cache-reuse"]["values"], layer.keys[0, 0].tolist())
+
     def test_custom_clip_uses_first_middle_and_last_frames(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "clip.gif"
