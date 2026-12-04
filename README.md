@@ -8,6 +8,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | --- | --- | --- |
 | [Qwen2 / 2.5 text](https://ccs96307.github.io/tensor-atlas/?model=qwen2&example=qwen2-pytorch#explorer) | 20 steps | Biased Q/K/V projections, rotary embedding, grouped-query attention |
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
+| [Mistral](https://ccs96307.github.io/tensor-atlas/?model=mistral&example=mistral-pytorch#explorer) | 34 steps | Grouped-query attention and explicit sliding-window masks |
 | [Vision Transformer (ViT)](https://ccs96307.github.io/tensor-atlas/?model=vit&example=vit-pytorch#explorer) | 42 steps | RGB patches, full bidirectional attention, and CLS classification |
 | [Kimi K2.5 image + text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-pytorch#explorer) | 25 steps | Vision attention, 2 × 2 patch merge, image–text fusion, MLA and MoE |
 | [Kimi K2.5 video + text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-video-pytorch#explorer) | 27 steps | Cross-frame attention, temporal scatter and pooling, video–text fusion |
@@ -141,6 +142,20 @@ python -m unittest discover -s capture -p test_vit_trace.py
 ```
 
 Use **Import trace** to load a local JSON. Select a patch row or attention cell to locate it in the input image. The five generic classes demonstrate how the linear head and softmax work on a miniature model with seeded random weights.
+
+### Capture Mistral sliding-window attention
+
+[Replay the Mistral example](https://ccs96307.github.io/tensor-atlas/?model=mistral&example=mistral-pytorch#explorer). Choose a query position in any decoder layer to see which keys are visible, outside the window, or in the future. The mask inspector shows the original additive values and the attention inspector shows the full softmax matrix for each of the four heads. The query selection persists as you step between layers.
+
+The bundled trace uses three layers, a six-token window including the current query, seeded random weights and UTF-8 byte IDs. The pinned `MistralForCausalLM` runs a single CPU eager forward with the KV cache disabled. This example uses the same Python 3.12, PyTorch 2.7.1, and Transformers 5.25.1 environment as the Kimi capture.
+
+```sh
+python capture/mistral_trace.py --prompt "Watch the window move." --window 6 --output mistral-trace.json
+python capture/mistral_trace.py --output dist/mistral-pytorch-example.json
+python -m unittest discover -s capture -p test_mistral_trace.py
+```
+
+The exporter accepts up to 39 UTF-8 prompt bytes and windows from 1 to 40. Use **Import trace** to replay the resulting JSON.
 
 ## Add an architecture
 

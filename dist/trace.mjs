@@ -1,3 +1,4 @@
+import { mistralAdapter, validMistralWindow, validateMistralTrace } from './mistral.mjs';
 import { validatePinnedStep } from './pinned-tensors.mjs';
 import { vitAdapter, validViTInputs, validateViTTrace } from './vit.mjs';
 import { generationModel, validateGenerationTrace } from './kimi-k25-cache.mjs';
@@ -15,6 +16,7 @@ export const browserRuntime = Object.freeze({
 export const pytorchRuntime = 'hf-llama-pytorch';
 export const pytorchAdapters = {
   ...capturedAdapters,
+  mistral: mistralAdapter,
   vit: vitAdapter,
   kimi_k25: kimiAdapter,
   ...encoderAdapters,
@@ -238,6 +240,7 @@ export function restoreSnapshot(models, snapshot) {
   const imageClassifier = adapter?.imageClassifier;
   if (imageClassifier ? !validViTInputs(inputs, snapshot.tokens) :
     typeof inputs?.source !== 'string' || encoder.encode(inputs.source).length > inputLimit ||
+    (adapter?.slidingWindow && !validMistralWindow(inputs.slidingWindow)) ||
     (adapter?.multimodal && !validKimiMedia(inputs, model.config.media)) ||
     (model.config.seq2seq && (typeof inputs.decoderPrefix !== 'string' || encoder.encode(inputs.decoderPrefix).length >= model.config.context))) {
     throw new Error('Invalid trace inputs.');
@@ -294,7 +297,7 @@ export function restoreSnapshot(models, snapshot) {
       tensor.routes = step.routes;
     }
     if (upstream) {
-      if (imageClassifier) validatePinnedStep(expected.contract, step, tensor, 0, model.title);
+      if (imageClassifier || adapter.slidingWindow) validatePinnedStep(expected.contract, step, tensor, snapshot.tokens.length, model.title);
       else if (adapter.multimodal) validateKimiStep(expected, step, tensor, expected.queries ?? snapshot.tokens.length);
       else if (adapter.encoder) {
         const contract = encoderCaptureStep(model, expected, snapshot.tokens.length, decoderIds?.length);
@@ -320,6 +323,7 @@ export function restoreSnapshot(models, snapshot) {
     validateViTTrace(trace, inputs, classes);
     return { model, inputs, trace, ids: [], top: classes.map(({ id, p }) => ({ id, p, label: 'Class ' + id })) };
   }
+  if (adapter?.slidingWindow) validateMistralTrace(trace, inputs.slidingWindow);
   const rankings = snapshot.output?.nextTokens;
   if (!validRankings(rankings)) throw new Error('Invalid output rankings.');
   if (cached) validateGenerationTrace(trace, snapshot.generation, rankings, snapshot.tokens.length);

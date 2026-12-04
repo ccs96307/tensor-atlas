@@ -28,7 +28,7 @@ function initialModel() {
   const alias = { qwen: 'qwen3', kimi: 'kimi_k2', 'glm-4': 'glm', 'kimi-k2.5': 'kimi_k25' };
   return models.find(entry => entry.id === (Object.hasOwn(alias, id) ? alias[id] : id)) ?? models[0];
 }
-let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null, renderedRound = null;
+let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null, renderedRound = null, windowQuery = null;
 const timeline = $('timeline'), tree = $('tree'), catalog = $('model-catalog');
 const prompt = $('prompt'), prefix = $('prefix'), error = $('prompt-error');
 const textEncoder = new TextEncoder();
@@ -87,7 +87,8 @@ function jumpToGroup(key) {
   stop();
   const steps = roundSteps().filter(item => item.group === key);
   const target = result.rounds ? steps.find(item => item.cacheAction === (activeRound() ? 'read' : 'write')) :
-    model.config.imageClassifier ? steps.find(item => result.trace[item.id].attention || item.id === 'classification') :
+    model.config.slidingWindow ? steps.find(item => result.trace[item.id].layout === 'mask') :
+      model.config.imageClassifier ? steps.find(item => result.trace[item.id].attention || item.id === 'classification') :
       steps.find(item => item.tone === 'attention');
   select(model.steps.indexOf(target ?? steps[0]));
   setFlowView('operations');
@@ -113,6 +114,7 @@ function loadModel(entry, imported = null) {
     [config.heads, 'Query heads'],
     [config.kvHeads !== config.heads ? config.kvHeads : 0, 'KV heads'],
     [config.experts, 'Experts'],
+    [imported?.restored.inputs.slidingWindow, 'Window tokens'],
   ].filter(([value]) => value).map(([value, label]) => {
     const chip = create('span');
     chip.append(create('b', '', pad(value)), document.createTextNode(label));
@@ -143,6 +145,13 @@ function loadModel(entry, imported = null) {
   renderedRound = null;
   drawGenerationNav();
   const params = new URL(location.href).searchParams;
+  const requestedQuery = params.get('query');
+  const query = requestedQuery === null ? NaN : Number(requestedQuery);
+  if (config.slidingWindow) {
+    const exampleQuery = Math.max(runInputs.slidingWindow, Math.floor(result.ids.length / 2));
+    windowQuery = Number.isInteger(query) && query >= 0 && query < result.ids.length ?
+      query : Math.min(result.ids.length - 1, exampleQuery);
+  }
   const linkedStep = model.steps.findIndex(item => item.id === params.get('step'));
   const defaultStep = model.steps.findIndex(item => item.id === model.defaultStep);
   const initialStep = isPyTorch() && !model.captureOnly ? 0 : defaultStep;
@@ -381,6 +390,8 @@ function drawInspector() {
   const video = model.config.media === 'video';
   const patchRows = visionClassifier && ['patches', 'conv', 'patch-embed'].includes(item.id);
   const vitAttention = visionClassifier && selected.layout === 'attention';
+  const windowMask = tensor.windowMask;
+  const maskOnly = selected.layout === 'mask';
   const showMedia = ['pixels', 'image-grid', 'video-grid'].includes(item.id) || (video && item.id === 'vision-norm') ||
     patchRows || vitAttention;
   const highlightPatch = showMedia ? drawInputMedia(panel, video, variant, visionClassifier) : null;
@@ -399,7 +410,8 @@ function drawInspector() {
   }
   const view = create('div', 'inspector-view');
   const header = create('div', 'visual-head');
-  header.append(create('span', 'micro', tensor.attention ? 'ATTENTION MAP' : vitAttention ? 'ATTENTION SCORES' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
+  header.append(create('span', 'micro', maskOnly ? 'CAPTURED MASK' : tensor.attention ? 'ATTENTION MAP' :
+    vitAttention ? 'ATTENTION SCORES' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
   if (tensor.variants) {
     const variants = create('div', 'variants');
     tensor.variants.forEach((value, index) => {
@@ -429,17 +441,19 @@ function drawInspector() {
     view.append(tokenList);
   } else {
     const rows = selected.rows;
-    const shownRows = (tensor.attention || model.config.multimodal || visionClassifier) ? rows.length : Math.min(rows.length, 8);
-    const shownCols = (tensor.attention || visionClassifier) ? rows[0].length : Math.min(rows[0].length, 16);
+    const shownRows = (tensor.attention || windowMask || model.config.multimodal || visionClassifier) ? rows.length : Math.min(rows.length, 8);
+    const shownCols = (tensor.attention || windowMask || visionClassifier) ? rows[0].length : Math.min(rows[0].length, 16);
     const scaledAttention = tensor.attention && ((video && !tensor.causal) || vitAttention);
     const range = rows.slice(0, shownRows).flatMap(row => row.slice(0, shownCols));
     const floor = scaledAttention ? Math.min(...range) : 0;
     const limit = scaledAttention ? Math.max(...range) : tensor.attention ? 1 : Math.max(0.01, ...range.map(Math.abs));
     const grid = create('div', 'tensor-grid');
+    const windowSummary = windowMask ? drawWindowSummary(view, windowMask, grid) : null;
+    grid.classList.toggle('window-matrix', Boolean(windowMask));
     grid.classList.toggle('temporal-attention', video && scaledAttention);
     grid.classList.toggle('vit-attention', vitAttention);
     grid.style.setProperty('--cols', shownCols);
-    if (tensor.attention || vitAttention) grid.style.setProperty('--cell-height', Math.min(12, Math.max(4, 128 / shownRows)) + 'px');
+    if (tensor.attention || vitAttention || windowMask) grid.style.setProperty('--cell-height', Math.min(12, Math.max(4, 128 / shownRows)) + 'px');
     const legend = create('div', 'legend');
     if (scaledAttention) legend.setAttribute('aria-label', 'Color range for the selected attention head');
     legend.append(
@@ -454,16 +468,24 @@ function drawInspector() {
       for (let col = 0; col < shownCols; col++) {
         const value = rows[row][col];
         const amount = scaledAttention ? (value - floor) / Math.max(1e-9, limit - floor) : Math.abs(Number(value)) / limit;
-        const masked = tensor.attention && tensor.causal !== false && col > row + (prior?.cacheLength ?? 0);
+        const state = windowMask ? windowState(windowMask, row, col) : null;
+        const masked = state ? state !== 'visible' : tensor.attention && tensor.causal !== false && col > row + (prior?.cacheLength ?? 0);
         const framePair = video && scaledAttention ? ' · frame ' + (Math.floor(row / 8) + 1) + ' → ' + (Math.floor(col / 8) + 1) : '';
         const rowPosition = row + (item.cacheAction === 'write' ? prior?.cacheLength ?? 0 : 0);
-        const coordinate = vitAttention ? 'Query ' + spatialToken(row) + ' → key ' + spatialToken(col) :
+        const coordinate = state ? 'Query ' + row + ' → key ' + col : vitAttention ? 'Query ' + spatialToken(row) + ' → key ' + spatialToken(col) :
           patchRows ? 'Patch ' + (row + 1) + ' · feature ' + col :
           operation === 'classification' ? 'Class ' + col :
           item.cacheAction ? 'Position ' + rowPosition + ' · feature ' + col : '[' + row + ', ' + col + ']';
-        const label = coordinate + ' = ' + (selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value) + (masked ? ' (masked)' : '') + framePair;
+        const numeric = maskOnly ? (masked ? '−3.402823e38 (float32 minimum)' : '0') :
+          selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value;
+        const label = coordinate + ' = ' + numeric + (state ? ' · ' + windowLabels[state] : masked ? ' (masked)' : '') + framePair;
         const cell = create('button', 'tensor-cell');
         cell.type = 'button';
+        if (state) {
+          cell.dataset.windowState = state;
+          cell.dataset.queryRow = String(row);
+          cell.classList.toggle('window-query-row', row === windowQuery);
+        }
         if (prior && (item.cacheAction === 'write' || (item.cacheAction === 'reuse' && row >= prior.cacheLength) ||
             (tensor.attention && col === prior.cacheLength))) cell.classList.add('cache-new-cell');
         if (['embed', model.config.media + '-mask', 'fusion'].includes(item.id) && !activeRound() && isMediaToken(result.ids[row])) {
@@ -474,14 +496,25 @@ function drawInspector() {
           cell.classList.toggle('frame-col', col > 0 && col % 8 === 0);
         }
         if (vitAttention && (row === 0 || col === 0)) cell.classList.add('vit-cls-cell');
-        cell.tabIndex = row === 0 && col === 0 ? 0 : -1;
+        cell.tabIndex = (windowMask ? row === windowQuery && col === row : row === 0 && col === 0) ? 0 : -1;
         cell.title = label;
         cell.setAttribute('aria-label', label);
-        cell.style.background = masked ? '#171523' : value < 0 ? 'hsl(218 61% ' + (18 + amount * 58) + '%)' : 'hsl(266 66% ' + (22 + Math.sqrt(amount) * 58) + '%)';
-        cell.onfocus = cell.onpointerenter = cell.onclick = () => {
+        if (!maskOnly && (!state || !masked)) {
+          cell.style.background = masked ? '#171523' : value < 0 ? 'hsl(218 61% ' + (18 + amount * 58) + '%)' : 'hsl(266 66% ' + (22 + Math.sqrt(amount) * 58) + '%)';
+        }
+        cell.onfocus = cell.onpointerenter = () => {
           sample.textContent = label;
           if (vitAttention) highlightPatch(row - 1, col - 1);
           else if (patchRows || (item.id === 'pixels' && !visionClassifier)) highlightPatch(row);
+        };
+        cell.onclick = event => {
+          cell.onfocus();
+          if (windowSummary) {
+            stop();
+            windowSummary(row);
+            grid.querySelector('[tabindex="0"]').tabIndex = -1;
+            event.currentTarget.tabIndex = 0;
+          }
         };
         cell.onkeydown = event => {
           const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -shownCols, ArrowDown: shownCols }[event.key];
@@ -494,7 +527,9 @@ function drawInspector() {
         grid.append(cell);
       }
     }
-    view.append(grid, legend, sample);
+    view.append(grid);
+    if (!maskOnly) view.append(legend);
+    view.append(sample);
   }
   panel.append(view);
   if (tensor.routes) drawRoutes(panel, tensor.routes);
@@ -548,6 +583,70 @@ function drawInspector() {
     }
   }
   panel.append(source);
+}
+
+const windowLabels = { visible: 'Visible', outside: 'Outside window', future: 'Future token' };
+
+function windowState(mask, query, key) {
+  if (mask[query][key] === 0) return 'visible';
+  return key > query ? 'future' : 'outside';
+}
+
+function drawWindowSummary(parent, mask, grid) {
+  const panel = create('div', 'window-panel');
+  const control = create('label', 'window-control', 'Query token');
+  const select = create('select');
+  for (const [i, id] of result.ids.entries()) {
+    const option = create('option', '', i + ' · ' + shownToken(id) + ' (ID ' + id + ')');
+    option.value = String(i);
+    select.append(option);
+  }
+  control.append(select);
+  const keys = create('div', 'window-keys');
+  keys.setAttribute('aria-label', 'Key tokens for the selected query');
+  const legend = create('div', 'window-legend');
+  const legendItems = Object.entries(windowLabels).map(([state, label]) => {
+    const entry = create('span', 'window-count');
+    entry.dataset.windowState = state;
+    legend.append(entry);
+    return { entry, state, label };
+  });
+  panel.append(control, keys, legend, create('p', 'window-axes', 'Rows · query  /  Columns · key'));
+  parent.append(panel);
+
+  function update(query) {
+    windowQuery = query;
+    select.value = String(query);
+    const counts = { visible: 0, outside: 0, future: 0 };
+    keys.replaceChildren(...result.ids.map((id, position) => {
+      const state = windowState(mask, query, position);
+      counts[state] += 1;
+      const key = create('span', 'window-key');
+      key.dataset.windowState = state;
+      key.classList.toggle('window-self', position === query);
+      const label = position + ' · ' + shownToken(id) + ' · ' + windowLabels[state];
+      key.title = label;
+      key.setAttribute('aria-label', label);
+      key.append(create('small', '', String(position)), create('b', '', shownToken(id)));
+      return key;
+    }));
+    for (const { entry, state, label } of legendItems) entry.textContent = counts[state] + ' ' + label;
+    grid.querySelectorAll('[data-query-row]').forEach(cell => {
+      cell.classList.toggle('window-query-row', Number(cell.dataset.queryRow) === query);
+    });
+    updateStepLink();
+  }
+
+  select.onchange = () => {
+    stop();
+    const query = Number(select.value);
+    update(query);
+    const cell = grid.children[query * mask.length + query];
+    grid.querySelector('[tabindex="0"]').tabIndex = -1;
+    cell.tabIndex = 0;
+  };
+  update(windowQuery);
+  return update;
 }
 
 function drawInputMedia(panel, isVideo, activeFrame, spatial = false) {
@@ -691,10 +790,11 @@ function updateStepLink() {
   const step = selectedStep();
   const url = new URL(location.pathname, location.origin);
   url.searchParams.set('model', model.id);
-  if (isExample() || model.config.imageClassifier || model.config.cacheReplay || model.config.media === 'video') url.searchParams.set('example', exampleKey());
+  if (isExample() || model.config.imageClassifier || model.config.slidingWindow || model.config.cacheReplay || model.config.media === 'video') url.searchParams.set('example', exampleKey());
   url.searchParams.set('step', step.id);
   const selected = result.trace[step.id].variants?.[variant];
   if (selected) url.searchParams.set('tensor', selected.label);
+  if (result.trace[step.id].windowMask) url.searchParams.set('query', String(windowQuery));
   url.hash = 'explorer';
   $('step-link').href = url.href;
 }
