@@ -392,6 +392,7 @@ function drawInspector() {
   const vitAttention = visionClassifier && selected.layout === 'attention';
   const windowMask = tensor.windowMask;
   const maskOnly = selected.layout === 'mask';
+  const scoreMatrix = selected.layout === 'attention-scores';
   const showMedia = ['pixels', 'image-grid', 'video-grid'].includes(item.id) || (video && item.id === 'vision-norm') ||
     patchRows || vitAttention;
   const highlightPatch = showMedia ? drawInputMedia(panel, video, variant, visionClassifier) : null;
@@ -411,7 +412,7 @@ function drawInspector() {
   const view = create('div', 'inspector-view');
   const header = create('div', 'visual-head');
   header.append(create('span', 'micro', maskOnly ? 'CAPTURED MASK' : tensor.attention ? 'ATTENTION MAP' :
-    vitAttention ? 'ATTENTION SCORES' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
+    vitAttention || scoreMatrix ? 'ATTENTION SCORES' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
   if (tensor.variants) {
     const variants = create('div', 'variants');
     tensor.variants.forEach((value, index) => {
@@ -441,8 +442,8 @@ function drawInspector() {
     view.append(tokenList);
   } else {
     const rows = selected.rows;
-    const shownRows = (tensor.attention || windowMask || model.config.multimodal || visionClassifier) ? rows.length : Math.min(rows.length, 8);
-    const shownCols = (tensor.attention || windowMask || visionClassifier) ? rows[0].length : Math.min(rows[0].length, 16);
+    const shownRows = (tensor.attention || windowMask || scoreMatrix || model.config.multimodal || visionClassifier) ? rows.length : Math.min(rows.length, 8);
+    const shownCols = (tensor.attention || windowMask || scoreMatrix || visionClassifier) ? rows[0].length : Math.min(rows[0].length, 16);
     const scaledAttention = tensor.attention && ((video && !tensor.causal) || vitAttention);
     const range = rows.slice(0, shownRows).flatMap(row => row.slice(0, shownCols));
     const floor = scaledAttention ? Math.min(...range) : 0;
@@ -453,7 +454,7 @@ function drawInspector() {
     grid.classList.toggle('temporal-attention', video && scaledAttention);
     grid.classList.toggle('vit-attention', vitAttention);
     grid.style.setProperty('--cols', shownCols);
-    if (tensor.attention || vitAttention || windowMask) grid.style.setProperty('--cell-height', Math.min(12, Math.max(4, 128 / shownRows)) + 'px');
+    if (tensor.attention || vitAttention || windowMask || scoreMatrix) grid.style.setProperty('--cell-height', Math.min(12, Math.max(4, 128 / shownRows)) + 'px');
     const legend = create('div', 'legend');
     if (scaledAttention) legend.setAttribute('aria-label', 'Color range for the selected attention head');
     legend.append(
@@ -602,8 +603,38 @@ function drawWindowSummary(parent, mask, grid) {
     select.append(option);
   }
   control.append(select);
-  const keys = create('div', 'window-keys');
-  keys.setAttribute('aria-label', 'Key tokens for the selected query');
+  const group = selectedGroup();
+  const peer = model.groups.find(other => other.key === group.compareWith);
+  const suffix = result.trace[selectedStep().id].attention ? '-attn' : '-mask';
+  const compareGroups = peer ? [group, peer].sort((a, b) => Number(a.index) - Number(b.index)) : [group];
+  if (peer) panel.classList.add('window-comparison');
+  panel.append(control);
+
+  const lanes = compareGroups.map(entry => {
+    const lane = create('div', 'window-lane');
+    const active = entry === group;
+    const keyMask = active ? mask : result.trace[entry.key + '-mask'].rows;
+    const keys = create('div', 'window-keys');
+    const count = create('span', 'window-lane-count');
+    keys.setAttribute('aria-label', peer ? 'Key tokens for ' + entry.label : 'Key tokens for the selected query');
+    if (peer) {
+      const link = create('button', 'window-layer', entry.label);
+      link.type = 'button';
+      link.setAttribute('aria-pressed', String(active));
+      link.onclick = () => {
+        stop();
+        const currentView = result.trace[selectedStep().id].variants?.[variant]?.label;
+        selectStepById(entry.key + suffix, currentView);
+        $('inspector').querySelector('.window-layer[aria-pressed="true"]')?.focus();
+      };
+      const title = create('div', 'window-lane-title');
+      title.append(link, count);
+      lane.append(title);
+    }
+    lane.append(keys);
+    panel.append(lane);
+    return { keys, count, mask: keyMask, active };
+  });
   const legend = create('div', 'window-legend');
   const legendItems = Object.entries(windowLabels).map(([state, label]) => {
     const entry = create('span', 'window-count');
@@ -611,26 +642,31 @@ function drawWindowSummary(parent, mask, grid) {
     legend.append(entry);
     return { entry, state, label };
   });
-  panel.append(control, keys, legend, create('p', 'window-axes', 'Rows · query  /  Columns · key'));
+  panel.append(legend, create('p', 'window-axes', 'Rows · query  /  Columns · key'));
   parent.append(panel);
 
   function update(query) {
     windowQuery = query;
     select.value = String(query);
-    const counts = { visible: 0, outside: 0, future: 0 };
-    keys.replaceChildren(...result.ids.map((id, position) => {
-      const state = windowState(mask, query, position);
-      counts[state] += 1;
-      const key = create('span', 'window-key');
-      key.dataset.windowState = state;
-      key.classList.toggle('window-self', position === query);
-      const label = position + ' · ' + shownToken(id) + ' · ' + windowLabels[state];
-      key.title = label;
-      key.setAttribute('aria-label', label);
-      key.append(create('small', '', String(position)), create('b', '', shownToken(id)));
-      return key;
-    }));
-    for (const { entry, state, label } of legendItems) entry.textContent = counts[state] + ' ' + label;
+    for (const lane of lanes) {
+      const counts = { visible: 0, outside: 0, future: 0 };
+      lane.keys.replaceChildren(...result.ids.map((id, position) => {
+        const state = windowState(lane.mask, query, position);
+        counts[state] += 1;
+        const key = create('span', 'window-key');
+        key.dataset.windowState = state;
+        key.classList.toggle('window-self', position === query);
+        const label = position + ' · ' + shownToken(id) + ' · ' + windowLabels[state];
+        key.title = label;
+        key.setAttribute('aria-label', label);
+        key.append(create('small', '', String(position)), create('b', '', shownToken(id)));
+        return key;
+      }));
+      if (peer) lane.count.textContent = counts.visible + ' visible';
+      if (lane.active) for (const { entry, state, label } of legendItems) {
+        entry.textContent = peer ? label : counts[state] + ' ' + label;
+      }
+    }
     grid.querySelectorAll('[data-query-row]').forEach(cell => {
       cell.classList.toggle('window-query-row', Number(cell.dataset.queryRow) === query);
     });
@@ -763,6 +799,10 @@ function updateGenerationNav() {
     else button.removeAttribute('aria-current');
   });
   $('generation-growth').textContent = (index ? round.cacheLength - 1 : 0) + ' → ' + round.cacheLength + ' positions per layer';
+}
+
+function selectStepById(id, linkedVariant) {
+  select(model.steps.findIndex(step => step.id === id), linkedVariant);
 }
 
 function select(index, linkedVariant = null) {

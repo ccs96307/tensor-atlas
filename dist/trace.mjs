@@ -1,4 +1,6 @@
-import { mistralAdapter, validMistralWindow, validateMistralTrace } from './mistral.mjs';
+import { gemma2Adapter, validateGemma2Trace } from './gemma2.mjs';
+import { validWindowSize } from './window-attention.mjs';
+import { mistralAdapter, validateMistralTrace } from './mistral.mjs';
 import { validatePinnedStep } from './pinned-tensors.mjs';
 import { vitAdapter, validViTInputs, validateViTTrace } from './vit.mjs';
 import { generationModel, validateGenerationTrace } from './kimi-k25-cache.mjs';
@@ -17,6 +19,7 @@ export const pytorchRuntime = 'hf-llama-pytorch';
 export const pytorchAdapters = {
   ...capturedAdapters,
   mistral: mistralAdapter,
+  gemma2: gemma2Adapter,
   vit: vitAdapter,
   kimi_k25: kimiAdapter,
   ...encoderAdapters,
@@ -240,7 +243,7 @@ export function restoreSnapshot(models, snapshot) {
   const imageClassifier = adapter?.imageClassifier;
   if (imageClassifier ? !validViTInputs(inputs, snapshot.tokens) :
     typeof inputs?.source !== 'string' || encoder.encode(inputs.source).length > inputLimit ||
-    (adapter?.slidingWindow && !validMistralWindow(inputs.slidingWindow)) ||
+    (adapter?.slidingWindow && !validWindowSize(inputs.slidingWindow)) ||
     (adapter?.multimodal && !validKimiMedia(inputs, model.config.media)) ||
     (model.config.seq2seq && (typeof inputs.decoderPrefix !== 'string' || encoder.encode(inputs.decoderPrefix).length >= model.config.context))) {
     throw new Error('Invalid trace inputs.');
@@ -323,7 +326,8 @@ export function restoreSnapshot(models, snapshot) {
     validateViTTrace(trace, inputs, classes);
     return { model, inputs, trace, ids: [], top: classes.map(({ id, p }) => ({ id, p, label: 'Class ' + id })) };
   }
-  if (adapter?.slidingWindow) validateMistralTrace(trace, inputs.slidingWindow);
+  if (model.id === 'mistral') validateMistralTrace(trace, inputs.slidingWindow);
+  if (model.id === 'gemma2') validateGemma2Trace(trace, inputs);
   const rankings = snapshot.output?.nextTokens;
   if (!validRankings(rankings)) throw new Error('Invalid output rankings.');
   if (cached) validateGenerationTrace(trace, snapshot.generation, rankings, snapshot.tokens.length);

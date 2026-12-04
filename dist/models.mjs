@@ -1,3 +1,4 @@
+import { gemma2Model } from './gemma2.mjs';
 import { mistralModel } from './mistral.mjs';
 import { vitModel } from './vit.mjs';
 import { kimiModel } from './kimi-k25.mjs';
@@ -147,4 +148,4 @@ function entry(id) {
     reference: architecture.reference ?? hf(id), implementation: runtimeLink('transformer.mjs'), revision, run: createRunner(config) };
 }
 
-export const models = [entry('transformer'), vitModel, kimiModel, mistralModel, ...capturedModels, llama, entry('gpt2'), entry('bert'), entry('t5'), entry('mixtral')];
+export const models = [entry('transformer'), vitModel, kimiModel, mistralModel, gemma2Model, ...capturedModels, llama, entry('gpt2'), entry('bert'), entry('t5'), entry('mixtral')];

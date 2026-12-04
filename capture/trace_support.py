@@ -128,3 +128,14 @@ def capture_cli(description, default_prompt, exporter):
     except (ValueError, RuntimeError, OSError) as error:
         parser.exit(1, f"Capture failed: {error}\n")
     print(f"Captured {len(snapshot['steps'])} steps from one PyTorch forward pass in {args.output}.")
+
+
+def window_tensor_view(tensor, line, layout, file):
+    # The additive mask has one broadcast head. Preserve that axis in shape metadata.
+    value = tensor[0, 0] if layout == "mask" else tensor
+    limits = {"rows": CONTEXT, "columns": CONTEXT} if layout in ("mask", "attention", "attention-scores") else LIMITS
+    sampled_layout = {"mask": "matrix", "attention-scores": "attention"}.get(layout, layout)
+    view = sample(Observation(value, line, sampled_layout), limits=limits)
+    view.update(shape=list(tensor.shape), layout=layout)
+    view["capture"]["file"] = file if line else None
+    return view

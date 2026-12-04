@@ -8,6 +8,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | --- | --- | --- |
 | [Qwen2 / 2.5 text](https://ccs96307.github.io/tensor-atlas/?model=qwen2&example=qwen2-pytorch#explorer) | 20 steps | Biased Q/K/V projections, rotary embedding, grouped-query attention |
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
+| [Gemma 2](https://ccs96307.github.io/tensor-atlas/?model=gemma2&example=gemma2-pytorch#explorer) | 57 steps | Alternating local and global causal masks, attention and vocabulary soft caps |
 | [Mistral](https://ccs96307.github.io/tensor-atlas/?model=mistral&example=mistral-pytorch#explorer) | 34 steps | Grouped-query attention and explicit sliding-window masks |
 | [Vision Transformer (ViT)](https://ccs96307.github.io/tensor-atlas/?model=vit&example=vit-pytorch#explorer) | 42 steps | RGB patches, full bidirectional attention, and CLS classification |
 | [Kimi K2.5 image + text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-pytorch#explorer) | 25 steps | Vision attention, 2 × 2 patch merge, image–text fusion, MLA and MoE |
@@ -156,6 +157,20 @@ python -m unittest discover -s capture -p test_mistral_trace.py
 ```
 
 The exporter accepts up to 39 UTF-8 prompt bytes and windows from 1 to 40. Use **Import trace** to replay the resulting JSON.
+
+### Capture Gemma 2 local and global attention
+
+[Replay Gemma 2 at query 9](https://ccs96307.github.io/tensor-atlas/?model=gemma2&example=gemma2-pytorch&step=d1-mask&query=9#explorer). Each mask or attention step compares the selected query in two adjacent layers. The local layer keeps up to six tokens, including the query, in the bundled trace. The global layer can attend to the full causal prefix. As the query advances, the global layer sees more keys. The local window moves forward and drops older keys.
+
+The exporter runs a miniature `Gemma2ForCausalLM` with seeded random weights, UTF-8 byte IDs, and four layers using the upstream alternating pattern. It captures the actual additive masks, full per-head attention scores after the tanh soft cap, and softmax weights. It uses the same Python 3.12, PyTorch 2.7.1, and Transformers 5.25.1 environment as the Kimi capture.
+
+```sh
+python capture/gemma2_trace.py --prompt "Compare local and global." --window 6 --output gemma2-trace.json
+python capture/gemma2_trace.py --output dist/gemma2-pytorch-example.json
+python -m unittest discover -s capture -p test_gemma2_trace.py
+```
+
+Import the resulting JSON in the explorer to replay your own prompt. The exporter accepts up to 39 UTF-8 prompt bytes and local windows from 1 to 40.
 
 ## Add an architecture
 

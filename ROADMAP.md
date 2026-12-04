@@ -63,7 +63,8 @@ Exit criterion. Contributors can add a verified model without editing the explor
 - [x] Add Qwen2 / 2.5 text, Qwen3, Kimi K2 text, and GLM-4 upstream forward replays.
 - [x] Add BERT, T5, and Mixtral upstream replays covering bidirectional attention, encoder–decoder cross-attention, and sparse routing.
 - [x] Add Mistral replay with captured sliding-window masks and all attention heads per layer.
-- [ ] Add more dense decoder variants such as Gemma and other Qwen releases. Prioritize architectural features distinct from the existing examples.
+- [x] Add Gemma 2 replay with paired local and global causal layers and captured soft caps.
+- [ ] Add more dense decoder variants such as Gemma 3 and other Qwen releases. Prioritize architectural features distinct from the existing examples.
 - [ ] Add an additional sparse architecture with distinct routing, plus a long-context variant with sliding-window or sparse attention.
 - [ ] Add encoder-only task heads and encoder–decoder variants such as BART.
 - [x] Add Kimi K2.5 image + text replay with separate input paths, vision attention, multimodal projection and fusion, MLA, and MoE.

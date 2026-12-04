@@ -337,3 +337,11 @@ dialog p{color:#c9bcd9;line-height:1.52}
 .window-matrix .tensor-cell{border-radius:1px}
 .window-matrix .window-query-row{box-shadow:inset 0 -1px #f9dba2c0}
 .window-matrix .tensor-cell:focus-visible,.window-matrix .tensor-cell:hover{outline:1px solid #fff;z-index:1}
+
+.window-comparison .window-lane{border:1px solid #41364d;border-radius:7px;margin:7px 0;padding:5px 6px;background:#1b1626}
+.window-lane-title{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.window-layer{padding:4px 6px;font:600 .67rem var(--mono);color:#d6c2e1;border:1px solid #52405f;border-radius:4px;background:#242035;text-align:left}
+.window-layer[aria-pressed="true"]{background:#393054;color:#fff0ff;border-color:#9a76b6}
+.window-layer:hover{border-color:#d6a9e1}
+.window-lane-count{color:#b7ecdb;font:600 .65rem var(--mono);white-space:nowrap}
+.window-comparison .window-keys{margin:5px 0 0}

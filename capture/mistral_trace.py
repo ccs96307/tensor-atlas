@@ -10,13 +10,12 @@ import torch
 from transformers import MistralConfig, MistralForCausalLM
 from transformers.models.mistral import modeling_mistral as mistral
 
-from trace_support import CONTEXT, LIMITS, Observation, byte_ids, check_runtime, sample, source_reference
+from trace_support import CONTEXT, LIMITS, byte_ids, check_runtime, source_reference, window_tensor_view
 
 VERSION = "5.25.1"
 SOURCE_HASH = "28da84fbf15a182ed8dd0288035678d77ba0cdb263269f876e7c809e3f57d265"
 LAYERS = 3
 DEFAULT_WINDOW = 6
-FULL_CONTEXT = {"rows": CONTEXT, "columns": CONTEXT}
 
 
 def model_for(seed, window):
@@ -30,19 +29,12 @@ def model_for(seed, window):
     return model
 
 
-def tensor_view(tensor, line, layout):
-    # The additive mask has one broadcast head. Preserve that axis in shape metadata.
-    value = tensor[0, 0] if layout == "mask" else tensor
-    limits = FULL_CONTEXT if layout in ("mask", "attention") else LIMITS
-    view = sample(Observation(value, line, "matrix" if layout == "mask" else layout), limits=limits)
-    view.update(shape=list(tensor.shape), layout=layout)
-    view["capture"]["file"] = "mistral" if line else None
-    return view
-
-
 @torch.inference_mode()
 def record(model, ids):
     steps, hooks = [], []
+    def tensor_view(tensor, line, layout):
+        return window_tensor_view(tensor, line, layout, "mistral")
+
     attention_code = inspect.unwrap(mistral.MistralAttention.forward).__code__
     eager_code = mistral.eager_attention_forward.__code__
 
