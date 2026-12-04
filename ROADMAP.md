@@ -66,7 +66,8 @@ Exit criterion. Contributors can add a verified model without editing the explor
 - [ ] Add an additional sparse architecture with distinct routing, plus a long-context variant with sliding-window or sparse attention.
 - [ ] Add encoder-only task heads and encoder–decoder variants such as BART.
 - [x] Add Kimi K2.5 image + text replay with separate input paths, vision attention, multimodal projection and fusion, MLA, and MoE.
-- [ ] Add Kimi K2.5 video replay with the upstream temporal merge path.
+- [x] Add Kimi K2.5 video replay with cross-frame attention, temporal merge, and video–text fusion.
+- [ ] Add Kimi K2.5 KV-cache replay across prefill and generation steps.
 - [ ] Add a standalone ViT replay.
 - [ ] Support architecture discovery from installed Hugging Face configs or exported model graphs. Keep manual overrides for semantic grouping and source provenance.
 - [ ] Add a release and compatibility process for incoming model families, upstream changes, fixtures, and community contributions.

@@ -58,7 +58,7 @@ def byte_ids(prompt):
     return torch.tensor([[0, *(value + 3 for value in values)]], dtype=torch.long)
 
 
-def sample(observation):
+def sample(observation, *, limits=LIMITS):
     tensor = observation.tensor
     if observation.view == "heads":
         # Preserve HF's [batch, heads, sequence, head width] shape as metadata.
@@ -73,8 +73,8 @@ def sample(observation):
         "dtype": str(tensor.dtype).removeprefix("torch."),
         "layout": observation.view,
         "storedView": [height, width],
-        "values": rows[:LIMITS["rows"], :LIMITS["columns"]].cpu().tolist(),
-        "truncated": height > LIMITS["rows"] or width > LIMITS["columns"],
+        "values": rows[:limits["rows"], :limits["columns"]].cpu().tolist(),
+        "truncated": height > limits["rows"] or width > limits["columns"],
         "capture": {"kind": "upstream" if observation.line else "input", "line": observation.line},
     }
 

@@ -1,4 +1,4 @@
-"""Record one image-and-text forward of the pinned Hugging Face Kimi K2.5 model."""
+"""Record one multimodal forward of the pinned Hugging Face Kimi K2.5 model."""
 
 import argparse
 import json
@@ -19,9 +19,12 @@ TEXT_HASH = "5d7d49e04ff97409400f186879f3464beb6bd2c5a4a562426ebb6e142a331a2e"
 SIZE = 16
 PATCH = 4
 IMAGE_ID = 259
+VIDEO_ID = 260
+VIDEO_HEIGHT = 8
+FRAMES = 3
 
 
-def model_for(seed):
+def model_for(seed, frames=1):
     text_config = DeepseekV3Config(
         vocab_size=260, hidden_size=32, intermediate_size=64, moe_intermediate_size=16,
         num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=4,
@@ -30,12 +33,12 @@ def model_for(seed):
         qk_nope_head_dim=4, v_head_dim=8, routed_scaling_factor=2.827, pad_token_id=2,
     )
     vision_config = Kimi_K25VisionConfig(
-        patch_size=PATCH, pos_emb_height=4, pos_emb_width=4, pos_emb_time=1,
+        patch_size=PATCH, pos_emb_height=4, pos_emb_width=4, pos_emb_time=frames,
         num_attention_heads=4, num_hidden_layers=2, hidden_size=32, intermediate_size=64,
     )
     config = Kimi_K25Config(
         text_config=text_config, vision_config=vision_config, image_token_id=IMAGE_ID,
-        video_token_id=260, projection_hidden_size=32,
+        video_token_id=VIDEO_ID, projection_hidden_size=32,
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
@@ -56,23 +59,52 @@ def input_image(path):
     ))
 
 
+def video_frames(path):
+    if path is not None:
+        with Image.open(path) as clip:
+            count = getattr(clip, "n_frames", 1)
+            if count < FRAMES:
+                raise ValueError("The animated image needs at least 3 frames.")
+            frames = []
+            for index in (0, (count - 1) // 2, count - 1):
+                clip.seek(index)
+                frames.append(clip.convert("RGB").resize((SIZE, VIDEO_HEIGHT), Image.Resampling.BICUBIC).tobytes())
+            return frames
+    return [bytes(channel for y in range(VIDEO_HEIGHT) for x in range(SIZE) for channel in (
+        (250, 212, 129) if (x - center) ** 2 + (y - 2) ** 2 <= 4 else
+        (76, 154, 172) if y >= 5 + (x % 4) // 2 else (37, 26, 71)
+    )) for center in (3, 8, 13)]
+
+
 def inputs_for(rgb, prompt):
+    return media_inputs([rgb], SIZE, prompt, video=False)
+
+
+def media_inputs(frames, height, prompt, *, video):
+    rows, cols = height // PATCH, SIZE // PATCH
+    slots = (rows // 2) * (cols // 2)
+    limit = 39 - slots
     prompt_bytes = prompt.encode("utf-8")
-    if len(prompt_bytes) > 35:
-        raise ValueError("Limit the prompt to 35 UTF-8 bytes.")
-    ids = torch.tensor([[0, *([IMAGE_ID] * 4), *(byte + 3 for byte in prompt_bytes)]])
-    grid = torch.tensor([[1, SIZE // PATCH, SIZE // PATCH]])
-    pixels = torch.tensor(list(rgb), dtype=torch.float32).view(SIZE, SIZE, 3) / 127.5 - 1
-    patches = pixels.permute(2, 0, 1).unfold(1, PATCH, PATCH).unfold(2, PATCH, PATCH)
-    return {"input_ids": ids, "pixel_values": patches.permute(1, 2, 0, 3, 4).reshape(-1, 3, PATCH, PATCH),
-            "image_grid_thw": grid, "use_cache": False}
+    if len(prompt_bytes) > limit:
+        raise ValueError(f"Limit the prompt to {limit} UTF-8 bytes.")
+    token = VIDEO_ID if video else IMAGE_ID
+    ids = torch.tensor([[0, *([token] * slots), *(byte + 3 for byte in prompt_bytes)]])
+    grid = torch.tensor([[len(frames), rows, cols]])
+    pixels = torch.tensor([list(frame) for frame in frames], dtype=torch.float32).view(-1, height, SIZE, 3) / 127.5 - 1
+    patches = pixels.permute(0, 3, 1, 2).unfold(2, PATCH, PATCH).unfold(3, PATCH, PATCH)
+    pixel_key, grid_key = ("pixel_values_videos", "video_grid_thw") if video else ("pixel_values", "image_grid_thw")
+    return {"input_ids": ids, pixel_key: patches.permute(0, 2, 3, 1, 4, 5).reshape(-1, 3, PATCH, PATCH),
+            grid_key: grid, "use_cache": False}
 
 
-def tensor_view(tensor, line, layout, file):
+def tensor_view(tensor, line, layout, file, limits=LIMITS):
     flattened = tensor
     if layout == "patches" or layout == "merged":
         flattened = tensor.flatten(1)
-    view = sample(Observation(flattened, line, "matrix" if layout in ("patches", "merged") else layout))
+    elif layout == "frame-grid":
+        flattened = tensor.reshape(FRAMES, -1)
+    sampled_layout = "matrix" if layout in ("patches", "merged", "frame-grid") else layout
+    view = sample(Observation(flattened, line, sampled_layout), limits=limits)
     view.update(shape=list(tensor.shape), layout=layout)
     view["capture"]["file"] = file
     return view
@@ -86,21 +118,35 @@ def record(model, arguments):
     steps = []
     handles = []
     callbacks = {}
+    video = "video_grid_thw" in arguments
+    media = "video" if video else "image"
 
-    def save(group, key, value, line, layout="sequence", file="kimi", **extra):
-        steps.append({"id": key, "group": group, **tensor_view(value, line, layout, file), **extra})
+    def frame_views(value, line, layout, file):
+        return [{"label": f"Frame {i + 1}", **tensor_view(frame, line, layout, file)}
+                for i, frame in enumerate(value.chunk(FRAMES))]
 
-    def hook(module, group, key, line, layout="sequence", file="kimi", pick=lambda output: output):
+    def merge_views(value, line, layout, file):
+        return [{"label": f"Offset {i}", **tensor_view(patch, line, "matrix", file)}
+                for i, patch in enumerate(value.unbind(dim=1))]
+
+    def save(group, key, value, line, layout="sequence", file="kimi", *, limits=LIMITS, **extra):
+        steps.append({"id": key, "group": group, **tensor_view(value, line, layout, file, limits), **extra})
+
+    def hook(module, group, key, line, layout="sequence", file="kimi", pick=lambda output: output, views=None):
         def observe(_module, _args, output):
-            save(group, key, pick(output), line, layout, file)
+            value = pick(output)
+            extra = {"variants": views(value, line, layout, file)} if video and views else {}
+            save(group, key, value, line, layout, file, **extra)
         handles.append(module.register_forward_hook(observe))
 
     def attention(module, group, function, line, file, causal):
+        limits = {"rows": 24, "columns": 24} if video and not causal else LIMITS
+
         def observe(weights):
-            variants = [{"label": f"H{i + 1}", **tensor_view(head, line, "attention", file)}
+            variants = [{"label": f"H{i + 1}", **tensor_view(head, line, "attention", file, limits)}
                         for i, head in enumerate(weights[0])]
             save(group, group + "-attn", weights, line, "attention", file,
-                 variants=variants, attention={"causal": causal})
+                 variants=variants, attention={"causal": causal}, limits=limits)
         callbacks.setdefault(function.__code__, {})[module] = observe
 
     def hook_router(_module, _args, output):
@@ -113,11 +159,18 @@ def record(model, arguments):
                        {"label": "Scaled weights", **tensor_view(weights, 156, "matrix", "text")}])
 
     def read_placeholder(value):
-        save("fusion", "image-mask", value[0], 635, "sequence")
+        save("fusion", media + "-mask", value[int(video)], 643 if video else 635)
+
+    def read_temporal_merge(value):
+        destinations, weights, _ = value
+        save("projector", "merge-index", destinations, 470, "frame-grid")
+        save("projector", "frame-weight", weights, 473, "frame-grid")
 
     def observe_returns(frame, _event, _arg):
         if frame.f_code is kimi.Kimi_K25Model.get_placeholder_mask.__code__:
             callback = read_placeholder
+        elif video and frame.f_code is kimi.get_vision_temporal_merge_index.__code__:
+            callback = read_temporal_merge
         else:
             observers = callbacks.get(frame.f_code)
             observer = observers.get(frame.f_locals.get("module")) if observers else None
@@ -135,8 +188,9 @@ def record(model, arguments):
     save("text", "tokens", ids, None, "tokens", None, tokens=ids[0].tolist())
     hook(language.embed_tokens, "text", "embed", 678)
     def observe_vision_inputs(_module, args, kwargs):
-        save("image", "pixels", args[0], None, "patches", None)
-        save("image", "image-grid", kwargs["grid_thw"], None, "matrix", None)
+        variants = {"variants": frame_views(args[0], None, "patches", None)} if video else {}
+        save("image", "pixels", args[0], None, "patches", None, **variants)
+        save("image", media + "-grid", kwargs["grid_thw"], None, "matrix", None)
 
     handles.append(vision.register_forward_pre_hook(observe_vision_inputs, with_kwargs=True))
     hook(vision.patch_embed, "image", "patch-embed", 154, "matrix")
@@ -144,11 +198,11 @@ def record(model, arguments):
         group = f"v{index}"
         attention(block.attn, group, kimi.eager_attention_forward, 279, "kimi", False)
         hook(block, group, group + "-out", 395, "matrix")
-    hook(vision.final_layernorm, "projector", "vision-norm", 537, "matrix")
-    hook(vision, "projector", "vision-merge", 538, "merged", pick=lambda out: out.pooler_output)
+    hook(vision.final_layernorm, "projector", "vision-norm", 537, "matrix", views=frame_views)
+    hook(vision, "projector", "vision-merge", 538, "merged", pick=lambda out: out.pooler_output, views=merge_views)
     hook(core.mm_projector, "projector", "project", 563, "merged")
     handles.append(language.register_forward_pre_hook(
-        lambda _m, _args, kw: save("fusion", "fusion", kw["inputs_embeds"], 698), with_kwargs=True,
+        lambda _m, _args, kw: save("fusion", "fusion", kw["inputs_embeds"], 707 if video else 698), with_kwargs=True,
     ))
     for index, block in enumerate(language.layers, 1):
         group = f"d{index}"
@@ -171,12 +225,18 @@ def record(model, arguments):
     return steps, output
 
 
-def export(prompt, seed=42, image=None):
+def export(prompt, seed=42, image=None, *, video=False, clip=None):
     check_runtime(kimi, KIMI_HASH, version=VERSION)
     check_runtime(text, TEXT_HASH, version=VERSION)
-    rgb = input_image(image)
-    arguments = inputs_for(rgb, prompt)
-    steps, output = record(model_for(seed), arguments)
+    if video:
+        frames = video_frames(clip)
+        arguments = media_inputs(frames, VIDEO_HEIGHT, prompt, video=True)
+        media = {"video": {"width": SIZE, "height": VIDEO_HEIGHT, "frames": [list(frame) for frame in frames]}}
+    else:
+        rgb = input_image(image)
+        arguments = inputs_for(rgb, prompt)
+        media = {"image": {"width": SIZE, "height": SIZE, "rgb": list(rgb)}}
+    steps, output = record(model_for(seed, FRAMES if video else 1), arguments)
     ranked = torch.softmax(output.logits[0, -1], dim=-1).topk(5)
     return {
         "format": "tensor-atlas-trace", "version": 1,
@@ -187,7 +247,7 @@ def export(prompt, seed=42, image=None):
             "weights": "seeded-random", "seed": seed, "tokenizer": "utf8-bytes", "useCache": False,
             "sourceSha256": KIMI_HASH, "textSourceSha256": TEXT_HASH,
         },
-        "inputs": {"source": prompt, "image": {"width": SIZE, "height": SIZE, "rgb": list(rgb)}},
+        "inputs": {"source": prompt, **media},
         "tokens": arguments["input_ids"][0].tolist(),
         "output": {"nextTokens": [{"id": i, "p": p} for i, p in zip(ranked.indices.tolist(), ranked.values.tolist())]},
         "limits": LIMITS, "steps": steps,
@@ -196,16 +256,22 @@ def export(prompt, seed=42, image=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prompt", default="What is in this image?")
-    parser.add_argument("--image", type=Path)
+    parser.add_argument("--prompt")
+    media = parser.add_mutually_exclusive_group()
+    media.add_argument("--image", type=Path)
+    media.add_argument("--video", action="store_true", help="Use the built-in three-frame clip")
+    media.add_argument("--clip", type=Path, help="Use the first, middle and last frames of an animated image")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if not 0 <= args.seed <= 2**32 - 1:
         parser.error("--seed must be between 0 and 4294967295")
     torch.set_num_threads(1)
+    video = args.video or args.clip is not None
+    default_prompt = "How does the dot move?" if video else "What is in this image?"
+    prompt = args.prompt if args.prompt is not None else default_prompt
     try:
-        snapshot = export(args.prompt, args.seed, args.image)
+        snapshot = export(prompt, args.seed, args.image, video=video, clip=args.clip)
         args.output.write_text(json.dumps(snapshot, allow_nan=False, separators=(",", ":")) + "\n", encoding="utf-8")
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"Capture failed: {error}\n")

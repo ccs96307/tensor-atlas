@@ -1,4 +1,4 @@
-import { imageToken, kimiSources } from './kimi-k25.mjs';
+import { kimiSources, kimiVideoExample } from './kimi-k25.mjs';
 import { mountArchitectureIndex } from './architecture-index.mjs';
 import { models } from './models.mjs';
 import { modelTopology } from './model-map.mjs';
@@ -36,10 +36,12 @@ const selectedStep = () => model.steps[current];
 const selectedGroup = () => model.groups.find(group => group.key === selectedStep().group);
 const isLayer = group => typeof group.index === 'number';
 const map = $('model-map');
-const shownToken = id => model.config.multimodal && id === imageToken ? '⟨IMAGE⟩' : displayToken(id);
+const isMediaToken = id => model.config.multimodal && id === model.config.mediaToken;
+const shownToken = id => isMediaToken(id) ? '⟨' + model.config.media.toUpperCase() + '⟩' : displayToken(id);
 const activeAdapter = () => pytorchAdapters[model.id];
 const isPyTorch = () => Boolean(importedSnapshot && activeAdapter()?.kind === importedSnapshot.runtime.kind);
-const isExample = () => isPyTorch() && new URL(location.href).searchParams.get('example') === activeAdapter().example;
+const exampleKey = () => model.config.media === 'video' ? kimiVideoExample : activeAdapter().example;
+const isExample = () => isPyTorch() && new URL(location.href).searchParams.get('example') === exampleKey();
 
 for (const entry of models) {
   const link = create('a', 'model-link');
@@ -95,7 +97,7 @@ function loadModel(entry, imported = null) {
   reference.setAttribute('aria-label', model.title + ' architecture reference');
   $('runtime-name').textContent = 'Mini ' + model.title;
   const exampleModel = activeAdapter() ? model.id : 'llama';
-  $('pytorch-example').href = '?model=' + exampleModel + '&example=' + pytorchAdapters[exampleModel].example + '#explorer';
+  $('pytorch-example').href = '?model=' + exampleModel + '&example=' + (activeAdapter() ? exampleKey() : pytorchAdapters.llama.example) + '#explorer';
   $('model-specs').replaceChildren(...[
     [config.encoderLayers, config.multimodal ? 'Vision blocks' : 'Encoder layers'],
     [config.decoderLayers, 'Decoder layers'],
@@ -154,6 +156,17 @@ function updateRuntimeControls() {
   const captured = isPyTorch();
   $('captured-run').hidden = !captured;
   $('browser-demo').hidden = model.captureOnly;
+  const examples = $('multimodal-examples');
+  examples.hidden = !(captured && model.config.multimodal);
+  examples.replaceChildren();
+  if (!examples.hidden) {
+    for (const [key, label] of [[activeAdapter().example, 'Image + text'], [kimiVideoExample, 'Video + text']]) {
+      const link = create('a', '', label);
+      link.href = '?model=' + model.id + '&example=' + key + '#explorer';
+      if (key === exampleKey()) link.setAttribute('aria-current', 'true');
+      examples.append(link);
+    }
+  }
   prompt.readOnly = captured;
   prefix.readOnly = captured;
   $('run-label').textContent = captured ? 'Replay PyTorch trace' : 'Run forward pass';
@@ -265,8 +278,9 @@ function drawFlow() {
     diagram.dataset.group = String(group.key);
     const before = document.createElement('p');
     before.className = 'flow-caption';
+    const mediaLabel = model.config.media?.toUpperCase();
     const multimodalBefore = {
-      text: 'PROMPT + IMAGE PLACEHOLDERS', image: 'INPUT IMAGE', v1: 'PATCH EMBEDDINGS',
+      text: 'PROMPT + ' + mediaLabel + ' PLACEHOLDERS', image: 'INPUT ' + mediaLabel, v1: 'PATCH EMBEDDINGS',
       v2: 'CONTEXTUALIZED PATCHES', projector: 'VISION HIDDEN STATE', fusion: 'TEXT EMBEDDINGS + PROJECTED FEATURES',
       d1: 'FUSED SEQUENCE',
     };
@@ -346,9 +360,12 @@ function drawInspector() {
     const layout = selected.layout === 'heads' ? ' · Display rows are tokens, with heads flattened into columns.' : '';
     panel.append(create('p', 'capture-layout', selected.dtype + layout));
   }
-  const highlightPatch = item.id === 'pixels' || item.id === 'image-grid' ? drawInputImage(panel) : null;
-  if (item.id === 'image-mask' || item.id === 'fusion') {
-    panel.append(create('p', 'capture-layout image-slots', 'Rows 1–4 · image positions (zero-based)'));
+  const video = model.config.media === 'video';
+  const showMedia = ['pixels', 'image-grid', 'video-grid'].includes(item.id) || (video && item.id === 'vision-norm');
+  const highlightPatch = showMedia ? drawInputMedia(panel, video, variant) : null;
+  if (model.config.multimodal && (item.id === model.config.media + '-mask' || item.id === 'fusion')) {
+    panel.append(create('p', 'capture-layout image-slots', 'Rows 1–' + (model.config.reservedTokens - 1) +
+      ' · ' + model.config.media + ' positions (zero-based)'));
   }
   const view = create('div', 'inspector-view');
   const header = create('div', 'visual-head');
@@ -374,7 +391,7 @@ function drawInspector() {
   if (tokens) {
     const tokenList = create('div', 'tokens');
     tokens.forEach(id => {
-      const token = create('span', model.config.multimodal && id === imageToken ? 'token image-token' : 'token', shownToken(id));
+      const token = create('span', isMediaToken(id) ? 'token image-token' : 'token', shownToken(id));
       token.title = 'Token ID ' + id;
       token.setAttribute('aria-label', shownToken(id) + ', ID ' + id);
       tokenList.append(token);
@@ -384,25 +401,39 @@ function drawInspector() {
     const rows = selected.rows;
     const shownRows = (tensor.attention || model.config.multimodal) ? rows.length : Math.min(rows.length, 8);
     const shownCols = tensor.attention ? rows[0].length : Math.min(rows[0].length, 16);
-    const limit = tensor.attention ? 1 : Math.max(0.01, ...rows.slice(0, shownRows).flatMap(row => Array.from(row.slice(0, shownCols), Math.abs)));
+    const temporalAttention = video && tensor.attention && !tensor.causal;
+    const range = rows.slice(0, shownRows).flatMap(row => row.slice(0, shownCols));
+    const floor = temporalAttention ? Math.min(...range) : 0;
+    const limit = temporalAttention ? Math.max(...range) : tensor.attention ? 1 : Math.max(0.01, ...range.map(Math.abs));
     const grid = create('div', 'tensor-grid');
+    grid.classList.toggle('temporal-attention', temporalAttention);
     grid.style.setProperty('--cols', shownCols);
     if (tensor.attention) grid.style.setProperty('--cell-height', Math.min(12, Math.max(4, 128 / shownRows)) + 'px');
     const legend = create('div', 'legend');
-    legend.append(create('span', '', tensor.attention ? '0' : '−' + limit.toFixed(2)), create('span', 'legend-bar'), create('span', '', tensor.attention ? '1' : '+' + limit.toFixed(2)));
+    if (temporalAttention) legend.setAttribute('aria-label', 'Color range for the selected attention head');
+    legend.append(
+      create('span', '', temporalAttention ? floor.toFixed(4) : tensor.attention ? '0' : '−' + limit.toFixed(2)),
+      create('span', 'legend-bar'),
+      create('span', '', temporalAttention ? limit.toFixed(4) : tensor.attention ? '1' : '+' + limit.toFixed(2)),
+    );
     if (!tensor.attention) legend.children[1].style.background = 'linear-gradient(90deg,#86b7fb,#272044,#ddbdff)';
     const isSample = selected.truncated || shownRows < rows.length || shownCols < rows[0].length;
     const sample = create('div', 'cell-value', isSample ? 'First ' + shownRows + ' rows × ' + shownCols + ' columns' : 'Select a cell to inspect its value');
     for (let row = 0; row < shownRows; row++) {
       for (let col = 0; col < shownCols; col++) {
         const value = rows[row][col];
-        const amount = Math.abs(Number(value)) / limit;
+        const amount = temporalAttention ? (value - floor) / Math.max(1e-9, limit - floor) : Math.abs(Number(value)) / limit;
         const masked = tensor.attention && tensor.causal !== false && col > row;
-        const label = '[' + row + ', ' + col + '] = ' + (selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value) + (masked ? ' (masked)' : '');
+        const framePair = temporalAttention ? ' · frame ' + (Math.floor(row / 8) + 1) + ' → ' + (Math.floor(col / 8) + 1) : '';
+        const label = '[' + row + ', ' + col + '] = ' + (selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value) + (masked ? ' (masked)' : '') + framePair;
         const cell = create('button', 'tensor-cell');
         cell.type = 'button';
-        if (model.config.multimodal && ['embed', 'image-mask', 'fusion'].includes(item.id) && result.ids[row] === imageToken) {
+        if (['embed', model.config.media + '-mask', 'fusion'].includes(item.id) && isMediaToken(result.ids[row])) {
           cell.classList.add('image-cell');
+        }
+        if (temporalAttention) {
+          cell.classList.toggle('frame-row', row > 0 && row % 8 === 0);
+          cell.classList.toggle('frame-col', col > 0 && col % 8 === 0);
         }
         cell.tabIndex = row === 0 && col === 0 ? 0 : -1;
         cell.title = label;
@@ -474,34 +505,50 @@ function drawInspector() {
   panel.append(source);
 }
 
-function drawInputImage(panel) {
-  const { width, height, rgb } = runInputs.image;
-  const frame = create('div', 'image-frame');
-  const canvas = create('canvas', 'recorded-image');
-  canvas.width = width;
-  canvas.height = height;
-  canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', 'Recorded input image, 16 by 16 pixels');
-  const ctx = canvas.getContext('2d');
-  const image = ctx.createImageData(width, height);
-  for (let i = 0; i < width * height; i++) {
-    image.data.set([rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], 255], i * 4);
-  }
-  ctx.putImageData(image, 0, 0);
-  const overlay = create('div', 'image-patch-focus');
-  overlay.hidden = true;
-  frame.append(canvas, overlay);
-  const meta = create('div');
-  const detail = create('span', '', width + ' × ' + height + ' RGB · 16 patches');
-  meta.append(create('strong', '', 'Recorded image'), detail);
-  const card = create('div', 'image-preview');
-  card.append(frame, meta);
-  panel.append(card);
+function drawInputMedia(panel, isVideo, activeFrame) {
+  const { width, height, rgb, frames = [rgb] } = isVideo ? runInputs.video : runInputs.image;
+  const strip = create('div', isVideo ? 'video-filmstrip' : 'image-preview');
+  const detail = create('span', 'media-detail', width + ' × ' + height + ' RGB · ' + (width * height / 16) + ' patches' +
+    (isVideo ? ' per frame' : ''));
+  const overlays = frames.map((pixels, index) => {
+    const frame = create('div', 'image-frame');
+    frame.style.aspectRatio = width + ' / ' + height;
+    const canvas = create('canvas', 'recorded-image');
+    canvas.width = width;
+    canvas.height = height;
+    canvas.setAttribute('role', 'img');
+    const label = isVideo ? 'Frame ' + (index + 1) : 'Recorded input image';
+    canvas.setAttribute('aria-label', label + ', ' + width + ' by ' + height + ' pixels');
+    const ctx = canvas.getContext('2d');
+    const image = ctx.createImageData(width, height);
+    for (let i = 0; i < width * height; i++) {
+      image.data.set([pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2], 255], i * 4);
+    }
+    ctx.putImageData(image, 0, 0);
+    const overlay = create('div', 'image-patch-focus');
+    overlay.hidden = true;
+    frame.append(canvas, overlay);
+    if (isVideo) {
+      const figure = create('figure', index === activeFrame ? 'selected-frame' : '');
+      figure.append(frame, create('figcaption', '', label));
+      strip.append(figure);
+    } else {
+      const meta = create('div');
+      meta.append(create('strong', '', 'Recorded image'), detail);
+      strip.append(frame, meta);
+    }
+    return overlay;
+  });
+  panel.append(strip);
+  if (isVideo) panel.append(detail);
   return patch => {
+    const overlay = overlays[activeFrame];
+    const row = Math.floor(patch / 4), col = patch % 4;
     overlay.hidden = false;
-    overlay.style.left = (patch % 4) * 25 + '%';
-    overlay.style.top = Math.floor(patch / 4) * 25 + '%';
-    detail.textContent = 'Patch ' + patch + ' · row ' + Math.floor(patch / 4) + ', column ' + (patch % 4);
+    overlay.style.left = col * 25 + '%';
+    overlay.style.top = row * 4 * 100 / height + '%';
+    overlay.style.height = 4 * 100 / height + '%';
+    detail.textContent = 'Patch ' + patch + ' · row ' + row + ', column ' + col;
   };
 }
 
@@ -546,7 +593,7 @@ function updateStepLink() {
   const step = selectedStep();
   const url = new URL(location.pathname, location.origin);
   url.searchParams.set('model', model.id);
-  if (isExample()) url.searchParams.set('example', activeAdapter().example);
+  if (isExample() || model.config.media === 'video') url.searchParams.set('example', exampleKey());
   url.searchParams.set('step', step.id);
   const selected = result.trace[step.id].variants?.[variant];
   if (selected) url.searchParams.set('tensor', selected.label);
@@ -621,7 +668,8 @@ function loadLocation() {
   if (entry.captureOnly) {
     const url = new URL(location.href);
     url.searchParams.set('model', entry.id);
-    url.searchParams.set('example', pytorchAdapters[entry.id].example);
+    const adapter = pytorchAdapters[entry.id];
+    if (!adapter.extraExamples?.includes(url.searchParams.get('example'))) url.searchParams.set('example', adapter.example);
     history.replaceState(null, '', url);
   }
   loadModel(entry.captureOnly ? models[0] : entry);
@@ -631,10 +679,9 @@ function loadLocation() {
 async function loadPyTorchExample() {
   const requested = location.href;
   const example = new URL(requested).searchParams.get('example');
-  const adapter = Object.values(pytorchAdapters).find(entry => entry.example === example);
-  if (!adapter) return;
+  if (!Object.values(pytorchAdapters).some(entry => entry.example === example || entry.extraExamples?.includes(example))) return;
   try {
-    const response = await fetch(new URL('./' + adapter.example + '-example.json', import.meta.url));
+    const response = await fetch(new URL('./' + example + '-example.json', import.meta.url));
     if (!response.ok) throw new Error('The bundled PyTorch example could not be loaded.');
     const snapshot = await response.json();
     if (location.href === requested) showImportedTrace(snapshot, false);

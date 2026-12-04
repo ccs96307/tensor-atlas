@@ -276,3 +276,17 @@ dialog p{color:#c9bcd9;line-height:1.52}
 .image-token{background:#234b43;color:#bdf9e7;border-color:#468577}
 .image-slots{color:#b5eadd}
 .tensor-cell.image-cell{box-shadow:inset 2px 0 #a5ebd4bb}
+
+.multimodal-examples{display:flex;flex-wrap:wrap;gap:5px}
+.multimodal-examples a{white-space:nowrap;text-decoration:none;padding:6px 8px;border:1px solid #52776c;border-radius:5px;color:#bcded4;font:500 .7rem/1.2 var(--mono)}
+.multimodal-examples a:hover,.multimodal-examples a[aria-current]{background:#25483e;border-color:#78b9a5;color:#e4fdf5}
+.video-filmstrip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;border:1px solid #345953;border-radius:7px;background:#142621;padding:7px}
+.video-filmstrip figure{margin:0;padding:3px;border:1px solid transparent;border-radius:5px;min-width:0}
+.video-filmstrip .selected-frame{border-color:#83c6ae;background:#203b33}
+.video-filmstrip .image-frame{width:100%}
+.video-filmstrip figcaption,.media-detail{color:#acc9bf;font:.65rem/1.45 var(--mono)}
+.video-filmstrip figcaption{margin-top:4px;white-space:nowrap}
+#inspector > .media-detail{display:block;margin:4px 0 8px}
+.temporal-attention .frame-col{box-shadow:inset 1px 0 #b7eada}
+.temporal-attention .frame-row{border-top:1px solid #b7eada}
+.temporal-attention .tensor-cell:focus-visible{outline:1px solid #fff}

@@ -9,6 +9,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | [Qwen2 / 2.5 text](https://ccs96307.github.io/tensor-atlas/?model=qwen2&example=qwen2-pytorch#explorer) | 20 steps | Biased Q/K/V projections, rotary embedding, grouped-query attention |
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
 | [Kimi K2.5 image + text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-pytorch#explorer) | 25 steps | Vision attention, 2 × 2 patch merge, image–text fusion, MLA and MoE |
+| [Kimi K2.5 video + text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-video-pytorch#explorer) | 27 steps | Cross-frame attention, temporal scatter and pooling, video–text fusion |
 | [Kimi K2 text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k2&example=kimi_k2-pytorch#explorer) | 22 steps | Compressed KV, multi-head latent attention, routed and shared experts |
 | [GLM-4](https://ccs96307.github.io/tensor-atlas/?model=glm&example=glm-pytorch#explorer) | 20 steps | Partial rotary embedding and grouped-query attention |
 
@@ -67,7 +68,7 @@ python capture/family_trace.py glm --prompt "Hello, GLM!" --output glm-trace.jso
 
 On GitHub Pages, choose **Import trace**, select `llama-trace.json`, and click **Replay PyTorch trace**. The page replays captured values locally. **Return to browser demo** switches to the JavaScript implementation.
 
-The text-only capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
+The text-only capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews normally contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
 
 BERT captures its encoder output and both directions of attention. T5 accepts independent source text and decoder prefixes, shows the unmasked learned position bias reused within each stack, and preserves the rectangular cross-attention matrix. Mixtral records the selected experts and their normalized coefficients from its router.
 
@@ -93,9 +94,20 @@ python capture/kimi_k25_trace.py --image photo.png --prompt "What is in this ima
 python -m unittest discover -s capture -p test_kimi_k25_trace.py
 ```
 
-Open **Import trace**, select the JSON, and use the timeline, arrow buttons, or **Replay PyTorch trace**. The trace includes the resized 16 × 16 RGB image and the tensor samples. Keep that in mind if you share a trace. Use the model map to follow both paths into fusion, and select a heatmap cell to read the captured value. The exporter accepts one image and up to 35 UTF-8 prompt bytes. It uses a reduced configuration with seeded random weights and captures image + text prefill. The rendered top-five tokens demonstrate vocabulary projection. Video and generation with KV cache remain on the roadmap.
+Open **Import trace**, select the JSON, and use the timeline, arrow buttons, or **Replay PyTorch trace**. The trace includes the resized 16 × 16 RGB image and the tensor samples. Keep that in mind if you share a trace. Use the model map to follow both paths into fusion, and select a heatmap cell to read the captured value. The exporter accepts one image and up to 35 UTF-8 prompt bytes. It uses a reduced configuration with seeded random weights and captures image + text prefill. The rendered top-five tokens demonstrate vocabulary projection. Generation with KV cache remains on the roadmap.
 
 Omit `--image` to use the built-in image. Run `python capture/kimi_k25_trace.py --output dist/kimi_k25-pytorch-example.json` to regenerate the example.
+
+### Capture Kimi K2.5 video + text
+
+Use the same environment. The exporter accepts animated GIF, WebP, or APNG files with at least three frames. It samples the first, middle, and last frames, resizes them to 16 × 8 RGB, and runs one prefill with up to 37 UTF-8 prompt bytes. The replay includes the three frames, both full 24 × 24 vision attention maps per head, the temporal scatter indices and weights, and the two pooled slots that replace the video placeholders.
+
+```sh
+python capture/kimi_k25_trace.py --clip animation.gif --prompt "What moves?" --output kimi-video-trace.json
+python capture/kimi_k25_trace.py --video --output dist/kimi_k25-video-pytorch-example.json
+```
+
+Use **Import trace** to open a capture. The **Image + text** and **Video + text** links switch between the bundled examples.
 
 ## Add an architecture
 
