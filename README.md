@@ -8,6 +8,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | --- | --- | --- |
 | [Qwen2 / 2.5 text](https://ccs96307.github.io/tensor-atlas/?model=qwen2&example=qwen2-pytorch#explorer) | 20 steps | Biased Q/K/V projections, rotary embedding, grouped-query attention |
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
+| [Gemma 3 image + text](https://ccs96307.github.io/tensor-atlas/?model=gemma3&example=gemma3-pytorch#explorer) | 60 steps | SigLIP, average-pool projector, image blocks and local/global attention |
 | [Gemma 2](https://ccs96307.github.io/tensor-atlas/?model=gemma2&example=gemma2-pytorch#explorer) | 57 steps | Alternating local and global causal masks, attention and vocabulary soft caps |
 | [Mistral](https://ccs96307.github.io/tensor-atlas/?model=mistral&example=mistral-pytorch#explorer) | 34 steps | Grouped-query attention and explicit sliding-window masks |
 | [Vision Transformer (ViT)](https://ccs96307.github.io/tensor-atlas/?model=vit&example=vit-pytorch#explorer) | 42 steps | RGB patches, full bidirectional attention, and CLS classification |
@@ -171,6 +172,22 @@ python -m unittest discover -s capture -p test_gemma2_trace.py
 ```
 
 Import the resulting JSON in the explorer to replay your own prompt. The exporter accepts up to 39 UTF-8 prompt bytes and local windows from 1 to 40.
+
+### Capture Gemma 3 image and text
+
+[Replay Gemma 3](https://ccs96307.github.io/tensor-atlas/?model=gemma3&example=gemma3-pytorch#explorer). This miniature upstream `Gemma3ForConditionalGeneration` runs a single CPU eager prefill. SigLIP encodes sixteen patches, then the projector averages 2 × 2 neighborhoods, normalizes them and maps the four resulting vectors into text space. The decoder inserts them into four image slots.
+
+[Compare the local and global masks](https://ccs96307.github.io/tensor-atlas/?model=gemma3&example=gemma3-pytorch&step=d5-mask&query=10#explorer). The six-layer example uses five local layers and one global layer. The global mask makes the entire earlier prefix visible. The local mask drops older keys outside its window. Within one image block, later image keys can remain visible to earlier image queries. The replay shows the actual additive masks and their per-head probabilities.
+
+Use the same Python environment as the Kimi capture. The exporter checks both upstream source files. The run uses seeded random weights, including a randomly initialized multimodal projection matrix. The exporter resizes one image to 16 × 16 and accepts a prompt of up to 35 UTF-8 bytes.
+
+```sh
+python capture/gemma3_trace.py --image photo.png --prompt "What is in the image?" --window 6 --output gemma3-trace.json
+python capture/gemma3_trace.py --output dist/gemma3-pytorch-example.json
+python -m unittest discover -s capture -p test_gemma3_trace.py
+```
+
+Use **Import trace** to load the generated JSON in the explorer.
 
 ## Add an architecture
 

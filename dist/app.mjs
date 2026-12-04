@@ -1,3 +1,4 @@
+import { gemma3Sources } from './gemma3.mjs';
 import { kimiCacheExample, kimiSources, kimiVideoCacheExample, kimiVideoExample } from './kimi-k25.mjs';
 import { mountArchitectureIndex } from './architecture-index.mjs';
 import { models } from './models.mjs';
@@ -28,7 +29,7 @@ function initialModel() {
   const alias = { qwen: 'qwen3', kimi: 'kimi_k2', 'glm-4': 'glm', 'kimi-k2.5': 'kimi_k25' };
   return models.find(entry => entry.id === (Object.hasOwn(alias, id) ? alias[id] : id)) ?? models[0];
 }
-let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null, renderedRound = null, windowQuery = null;
+let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null, renderedRound = null, windowQuery = null, windowPair = null;
 const timeline = $('timeline'), tree = $('tree'), catalog = $('model-catalog');
 const prompt = $('prompt'), prefix = $('prefix'), error = $('prompt-error');
 const textEncoder = new TextEncoder();
@@ -97,6 +98,7 @@ function jumpToGroup(key) {
 function loadModel(entry, imported = null) {
   stop();
   model = entry;
+  windowPair = null;
   const { config } = model;
   $('model-title').textContent = model.title + '.';
   $('model-family').textContent = model.family.toUpperCase();
@@ -176,7 +178,7 @@ function updateRuntimeControls() {
   $('captured-run').hidden = !captured;
   $('browser-demo').hidden = model.captureOnly;
   const examples = $('multimodal-examples');
-  examples.hidden = !(captured && model.config.multimodal);
+  examples.hidden = !(captured && model.config.multimodal && activeAdapter().extraExamples);
   examples.replaceChildren();
   if (!examples.hidden) {
     for (const [key, label] of [[activeAdapter().example, 'Image + text'], [kimiVideoExample, 'Video + text'],
@@ -388,16 +390,18 @@ function drawInspector() {
     panel.append(create('p', 'capture-layout', selected.dtype + layout));
   }
   const video = model.config.media === 'video';
-  const patchRows = visionClassifier && ['patches', 'conv', 'patch-embed'].includes(item.id);
-  const vitAttention = visionClassifier && selected.layout === 'attention';
+  const siglip = selected.capture?.file === 'siglip';
+  const patchRows = (visionClassifier && ['patches', 'conv', 'patch-embed'].includes(item.id)) ||
+    (siglip && ['patch-embed', 'vision-pos'].includes(item.id));
+  const imageAttention = (visionClassifier || siglip) && selected.layout === 'attention';
   const windowMask = tensor.windowMask;
   const maskOnly = selected.layout === 'mask';
   const scoreMatrix = selected.layout === 'attention-scores';
   const showMedia = ['pixels', 'image-grid', 'video-grid'].includes(item.id) || (video && item.id === 'vision-norm') ||
-    patchRows || vitAttention;
-  const highlightPatch = showMedia ? drawInputMedia(panel, video, variant, visionClassifier) : null;
-  const spatialToken = position => position ? 'P' + position : '[CLS]';
-  if (vitAttention) panel.append(create('p', 'capture-layout vit-axes', 'Rows · query  /  Columns · key'));
+    patchRows || imageAttention;
+  const highlightPatch = showMedia ? drawInputMedia(panel, video, variant, visionClassifier || model.id === 'gemma3') : null;
+  const spatialToken = position => siglip ? 'P' + (position + 1) : position ? 'P' + position : '[CLS]';
+  if (imageAttention) panel.append(create('p', 'capture-layout vit-axes', 'Rows · query  /  Columns · key'));
 
   if (model.config.multimodal && (item.id === model.config.media + '-mask' || item.id === 'fusion')) {
     panel.append(create('p', 'capture-layout image-slots', 'Rows 1–' + (model.config.reservedTokens - 1) +
@@ -412,7 +416,7 @@ function drawInspector() {
   const view = create('div', 'inspector-view');
   const header = create('div', 'visual-head');
   header.append(create('span', 'micro', maskOnly ? 'CAPTURED MASK' : tensor.attention ? 'ATTENTION MAP' :
-    vitAttention || scoreMatrix ? 'ATTENTION SCORES' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
+    imageAttention || scoreMatrix ? 'ATTENTION SCORES' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
   if (tensor.variants) {
     const variants = create('div', 'variants');
     tensor.variants.forEach((value, index) => {
@@ -443,8 +447,8 @@ function drawInspector() {
   } else {
     const rows = selected.rows;
     const shownRows = (tensor.attention || windowMask || scoreMatrix || model.config.multimodal || visionClassifier) ? rows.length : Math.min(rows.length, 8);
-    const shownCols = (tensor.attention || windowMask || scoreMatrix || visionClassifier) ? rows[0].length : Math.min(rows[0].length, 16);
-    const scaledAttention = tensor.attention && ((video && !tensor.causal) || vitAttention);
+    const shownCols = (tensor.attention || windowMask || scoreMatrix || visionClassifier || selected.layout === 'block-ids') ? rows[0].length : Math.min(rows[0].length, 16);
+    const scaledAttention = tensor.attention && ((video && !tensor.causal) || imageAttention);
     const range = rows.slice(0, shownRows).flatMap(row => row.slice(0, shownCols));
     const floor = scaledAttention ? Math.min(...range) : 0;
     const limit = scaledAttention ? Math.max(...range) : tensor.attention ? 1 : Math.max(0.01, ...range.map(Math.abs));
@@ -452,9 +456,9 @@ function drawInspector() {
     const windowSummary = windowMask ? drawWindowSummary(view, windowMask, grid) : null;
     grid.classList.toggle('window-matrix', Boolean(windowMask));
     grid.classList.toggle('temporal-attention', video && scaledAttention);
-    grid.classList.toggle('vit-attention', vitAttention);
+    grid.classList.toggle('vit-attention', imageAttention);
     grid.style.setProperty('--cols', shownCols);
-    if (tensor.attention || vitAttention || windowMask || scoreMatrix) grid.style.setProperty('--cell-height', Math.min(12, Math.max(4, 128 / shownRows)) + 'px');
+    if (tensor.attention || imageAttention || windowMask || scoreMatrix) grid.style.setProperty('--cell-height', Math.min(12, Math.max(4, 128 / shownRows)) + 'px');
     const legend = create('div', 'legend');
     if (scaledAttention) legend.setAttribute('aria-label', 'Color range for the selected attention head');
     legend.append(
@@ -473,19 +477,22 @@ function drawInspector() {
         const masked = state ? state !== 'visible' : tensor.attention && tensor.causal !== false && col > row + (prior?.cacheLength ?? 0);
         const framePair = video && scaledAttention ? ' · frame ' + (Math.floor(row / 8) + 1) + ' → ' + (Math.floor(col / 8) + 1) : '';
         const rowPosition = row + (item.cacheAction === 'write' ? prior?.cacheLength ?? 0 : 0);
-        const coordinate = state ? 'Query ' + row + ' → key ' + col : vitAttention ? 'Query ' + spatialToken(row) + ' → key ' + spatialToken(col) :
+        const coordinate = state ? 'Query ' + row + ' → key ' + col : imageAttention ? 'Query ' + spatialToken(row) + ' → key ' + spatialToken(col) :
           patchRows ? 'Patch ' + (row + 1) + ' · feature ' + col :
           operation === 'classification' ? 'Class ' + col :
           item.cacheAction ? 'Position ' + rowPosition + ' · feature ' + col : '[' + row + ', ' + col + ']';
         const numeric = maskOnly ? (masked ? '−3.402823e38 (float32 minimum)' : '0') :
           selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value;
-        const label = coordinate + ' = ' + numeric + (state ? ' · ' + windowLabels[state] : masked ? ' (masked)' : '') + framePair;
+        const sameImage = state === 'visible' && col > row;
+        const label = coordinate + ' = ' + numeric +
+          (state ? ' · ' + windowLabels[state] + (sameImage ? ' (same image block)' : '') : masked ? ' (masked)' : '') + framePair;
         const cell = create('button', 'tensor-cell');
         cell.type = 'button';
         if (state) {
           cell.dataset.windowState = state;
           cell.dataset.queryRow = String(row);
           cell.classList.toggle('window-query-row', row === windowQuery);
+          cell.classList.toggle('window-image-peer', sameImage);
         }
         if (prior && (item.cacheAction === 'write' || (item.cacheAction === 'reuse' && row >= prior.cacheLength) ||
             (tensor.attention && col === prior.cacheLength))) cell.classList.add('cache-new-cell');
@@ -496,7 +503,7 @@ function drawInspector() {
           cell.classList.toggle('frame-row', row > 0 && row % 8 === 0);
           cell.classList.toggle('frame-col', col > 0 && col % 8 === 0);
         }
-        if (vitAttention && (row === 0 || col === 0)) cell.classList.add('vit-cls-cell');
+        if (visionClassifier && imageAttention && (row === 0 || col === 0)) cell.classList.add('vit-cls-cell');
         cell.tabIndex = (windowMask ? row === windowQuery && col === row : row === 0 && col === 0) ? 0 : -1;
         cell.title = label;
         cell.setAttribute('aria-label', label);
@@ -505,7 +512,7 @@ function drawInspector() {
         }
         cell.onfocus = cell.onpointerenter = () => {
           sample.textContent = label;
-          if (vitAttention) highlightPatch(row - 1, col - 1);
+          if (imageAttention) highlightPatch(row - Number(!siglip), col - Number(!siglip));
           else if (patchRows || (item.id === 'pixels' && !visionClassifier)) highlightPatch(row);
         };
         cell.onclick = event => {
@@ -557,7 +564,7 @@ function drawInspector() {
     const line = selected.capture.line;
     source.append(create('div', 'micro', selected.capture.kind === 'derived' ? 'DERIVED PATCH VIEW' : 'CAPTURED PYTORCH TENSOR'));
     if (line) {
-      const ref = kimiSources[selected.capture.file];
+      const ref = kimiSources[selected.capture.file] ?? gemma3Sources[selected.capture.file];
       const name = ref?.name ?? 'modeling_' + (activeAdapter().source ?? model.id) + '.py';
       source.append(sourceLink('Executed ' + name + ' · L' + line, (ref?.url ?? model.reference) + '#L' + line, 'upstream-source'));
     } else {
@@ -604,7 +611,9 @@ function drawWindowSummary(parent, mask, grid) {
   }
   control.append(select);
   const group = selectedGroup();
-  const peer = model.groups.find(other => other.key === group.compareWith);
+  const peerKey = windowPair?.includes(group.key) ? windowPair.find(key => key !== group.key) : group.compareWith;
+  const peer = model.groups.find(other => other.key === peerKey);
+  if (peer) windowPair = [group.key, peer.key];
   const suffix = result.trace[selectedStep().id].attention ? '-attn' : '-mask';
   const compareGroups = peer ? [group, peer].sort((a, b) => Number(a.index) - Number(b.index)) : [group];
   if (peer) panel.classList.add('window-comparison');
@@ -643,6 +652,9 @@ function drawWindowSummary(parent, mask, grid) {
     return { entry, state, label };
   });
   panel.append(legend, create('p', 'window-axes', 'Rows · query  /  Columns · key'));
+  if (model.id === 'gemma3') {
+    panel.append(create('p', 'window-axes window-image-note', 'Outlined keys are later positions visible within the same image block.'));
+  }
   parent.append(panel);
 
   function update(query) {
@@ -656,10 +668,13 @@ function drawWindowSummary(parent, mask, grid) {
         const key = create('span', 'window-key');
         key.dataset.windowState = state;
         key.classList.toggle('window-self', position === query);
-        const label = position + ' · ' + shownToken(id) + ' · ' + windowLabels[state];
+        const sameImage = state === 'visible' && position > query;
+        key.classList.toggle('window-image-peer', sameImage);
+        const label = position + ' · ' + shownToken(id) + ' · ' + windowLabels[state] +
+          (sameImage ? ' (same image block)' : '');
         key.title = label;
         key.setAttribute('aria-label', label);
-        key.append(create('small', '', String(position)), create('b', '', shownToken(id)));
+        key.append(create('small', '', String(position)), create('b', '', isMediaToken(id) ? 'IMG' : shownToken(id)));
         return key;
       }));
       if (peer) lane.count.textContent = counts.visible + ' visible';

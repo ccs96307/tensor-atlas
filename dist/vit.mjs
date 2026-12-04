@@ -1,3 +1,5 @@
+import { validRgbImage } from './pinned-tensors.mjs';
+
 const preview = { rows: 17, columns: 17 };
 const tokens = 17;
 const heads = 4;
@@ -94,10 +96,7 @@ export const vitModel = {
 };
 
 export function validViTInputs(inputs, ids) {
-  const image = inputs?.image;
-  return image?.width === 16 && image.height === 16 && Array.isArray(image.rgb) && image.rgb.length === 768 &&
-    image.rgb.every(value => Number.isInteger(value) && value >= 0 && value <= 255) &&
-    Array.isArray(ids) && ids.length === 0;
+  return validRgbImage(inputs?.image, 16, 16) && Array.isArray(ids) && ids.length === 0;
 }
 
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);

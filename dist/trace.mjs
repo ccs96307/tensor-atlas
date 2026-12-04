@@ -1,3 +1,4 @@
+import { gemma3Adapter, validGemma3Inputs, validateGemma3Trace } from './gemma3.mjs';
 import { gemma2Adapter, validateGemma2Trace } from './gemma2.mjs';
 import { validWindowSize } from './window-attention.mjs';
 import { mistralAdapter, validateMistralTrace } from './mistral.mjs';
@@ -20,6 +21,7 @@ export const pytorchAdapters = {
   ...capturedAdapters,
   mistral: mistralAdapter,
   gemma2: gemma2Adapter,
+  gemma3: gemma3Adapter,
   vit: vitAdapter,
   kimi_k25: kimiAdapter,
   ...encoderAdapters,
@@ -220,6 +222,7 @@ function validPyTorchRuntime(runtime, adapter, cached) {
     typeof runtime.torchVersion === 'string' && /^2\.7\.1(?:\+[a-z0-9.]{1,24})?$/.test(runtime.torchVersion) &&
     runtime.transformersVersion === (adapter.transformersVersion ?? '4.53.3') && runtime.sourceSha256 === adapter.sourceHash &&
     (!adapter.textSourceHash || runtime.textSourceSha256 === adapter.textSourceHash) &&
+    (!adapter.visionSourceHash || runtime.visionSourceSha256 === adapter.visionSourceHash) &&
     runtime.attentionBackend === 'eager' && runtime.device === 'cpu' && runtime.useCache === cached &&
     (!cached || (adapter.cacheSourceHash && runtime.cacheSourceSha256 === adapter.cacheSourceHash)) &&
     runtime.weights === 'seeded-random' && runtime.tokenizer === (adapter.imageClassifier ? null : 'utf8-bytes') &&
@@ -244,7 +247,8 @@ export function restoreSnapshot(models, snapshot) {
   if (imageClassifier ? !validViTInputs(inputs, snapshot.tokens) :
     typeof inputs?.source !== 'string' || encoder.encode(inputs.source).length > inputLimit ||
     (adapter?.slidingWindow && !validWindowSize(inputs.slidingWindow)) ||
-    (adapter?.multimodal && !validKimiMedia(inputs, model.config.media)) ||
+    (model.id === 'gemma3' && !validGemma3Inputs(inputs)) ||
+    (model.id === 'kimi_k25' && !validKimiMedia(inputs, model.config.media)) ||
     (model.config.seq2seq && (typeof inputs.decoderPrefix !== 'string' || encoder.encode(inputs.decoderPrefix).length >= model.config.context))) {
     throw new Error('Invalid trace inputs.');
   }
@@ -319,7 +323,7 @@ export function restoreSnapshot(models, snapshot) {
     trace[expected.id] = tensor;
   }
 
-  if (adapter?.multimodal) validateKimiFusion(trace, inputs, snapshot.tokens, model.config);
+  if (model.id === 'kimi_k25') validateKimiFusion(trace, inputs, snapshot.tokens, model.config);
 
   if (imageClassifier) {
     const classes = snapshot.output?.classes;
@@ -328,6 +332,7 @@ export function restoreSnapshot(models, snapshot) {
   }
   if (model.id === 'mistral') validateMistralTrace(trace, inputs.slidingWindow);
   if (model.id === 'gemma2') validateGemma2Trace(trace, inputs);
+  if (model.id === 'gemma3') validateGemma3Trace(trace, inputs, snapshot.tokens);
   const rankings = snapshot.output?.nextTokens;
   if (!validRankings(rankings)) throw new Error('Invalid output rankings.');
   if (cached) validateGenerationTrace(trace, snapshot.generation, rankings, snapshot.tokens.length);

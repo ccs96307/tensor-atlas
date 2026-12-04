@@ -5,35 +5,19 @@ import json
 from pathlib import Path
 import sys
 
-from PIL import Image, ImageOps
 import torch
 from transformers import ViTConfig, ViTForImageClassification
 from transformers.models.vit import modeling_vit as vit
 
+from image_inputs import SIZE, pixel_tensor, read_image
 from trace_support import Observation, check_runtime, sample, source_reference
 
 VERSION = "5.25.1"
 SOURCE_HASH = "918bf2cb437bdcfcff35dc97f3cc9ada55c7acda8f0d5caa6d5e8004a4dc4765"
-SIZE = 16
 PATCH = 4
 LAYERS = 3
 CLASSES = 5
 PREVIEW = {"rows": 17, "columns": 17}
-
-
-def read_image(path=None):
-    if path is not None:
-        with Image.open(path) as image:
-            return ImageOps.exif_transpose(image).convert("RGB").resize((SIZE, SIZE), Image.Resampling.BICUBIC).tobytes()
-    return bytes(channel for y in range(SIZE) for x in range(SIZE) for channel in (
-        (255, 218, 144) if (x - 10) ** 2 + (y - 4) ** 2 <= 9 else
-        (108, 214, 207) if y >= 12 + (x % 5) // 2 else
-        (96, 131, 221) if y >= 10 - x // 5 else (36 + y * 3, 28 + y * 2, 67 + y * 4)
-    ))
-
-
-def pixel_tensor(rgb):
-    return (torch.tensor(list(rgb), dtype=torch.float32).reshape(SIZE, SIZE, 3).permute(2, 0, 1) / 127.5 - 1).unsqueeze(0)
 
 
 def model_for(seed):

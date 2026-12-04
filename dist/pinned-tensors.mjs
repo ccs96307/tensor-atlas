@@ -23,3 +23,9 @@ export function validatePinnedStep(contract, raw, tensor, n, modelName, routes =
     verify(raw.variants[index], tensor.variants[index], variant);
   });
 }
+
+export function validRgbImage(image, width, height) {
+  return image?.width === width && image.height === height &&
+    Array.isArray(image.rgb) && image.rgb.length === width * height * 3 &&
+    image.rgb.every(value => Number.isInteger(value) && value >= 0 && value <= 255);
+}

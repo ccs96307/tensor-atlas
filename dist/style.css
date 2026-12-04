@@ -345,3 +345,7 @@ dialog p{color:#c9bcd9;line-height:1.52}
 .window-layer:hover{border-color:#d6a9e1}
 .window-lane-count{color:#b7ecdb;font:600 .65rem var(--mono);white-space:nowrap}
 .window-comparison .window-keys{margin:5px 0 0}
+
+.window-key.window-image-peer{border-color:#83dbf5;color:#e8faff}
+.window-matrix .window-image-peer{outline:1px solid #83dbf5;outline-offset:-1px}
+.window-image-note{color:#acddeb}

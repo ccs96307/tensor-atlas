@@ -4,11 +4,12 @@ export function modelTopology(model, round = 0) {
   }
   const keys = model.groups.map(group => group.key);
   if (model.config.multimodal) {
+    const fusion = keys.indexOf('fusion');
     return {
       lanes: [
-        { label: 'Vision path', keys: ['image', 'v1', 'v2', 'projector'] },
+        { label: 'Vision path', keys: keys.slice(0, fusion).filter(key => key !== 'text') },
         { label: 'Text path', keys: ['text'] },
-        { label: 'Fused sequence', keys: ['fusion', 'd1', 'd2', 'output'] },
+        { label: 'Fused sequence', keys: keys.slice(fusion) },
       ],
       connection: null,
     };

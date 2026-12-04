@@ -34,9 +34,9 @@ export function validWindowSize(window) {
   return Number.isInteger(window) && window >= 1 && window <= windowContext;
 }
 
-export function validateWindowLayer(mask, attention, window, title) {
+export function validateWindowLayer(mask, attention, window, title, visible = (query, key) => key <= query) {
   if (!mask.rows.every((row, query) => row.every((value, key) =>
-    value === (key <= query && (window === null || query - key < window) ? 0 : blocked)))) {
+    value === (visible(query, key) && (window === null || query - key < window) ? 0 : blocked)))) {
     throw new Error('Recorded ' + title + ' mask does not match its configured ' + (window === null ? 'causal mask.' : 'sliding window.'));
   }
   if (JSON.stringify(attention.rows) !== JSON.stringify(attention.variants[0].rows) ||
