@@ -14,7 +14,7 @@ export function modelTopology(model, round = 0) {
     };
   }
   if (!model.config.seq2seq) {
-    return { lanes: [{ label: model.config.bert ? 'Encoder path' : 'Decoder path', keys }], connection: null };
+    return { lanes: [{ label: model.config.imageClassifier ? 'Image classification path' : model.config.bert ? 'Encoder path' : 'Decoder path', keys }], connection: null };
   }
   const prefix = keys.indexOf('decoder-input');
   return {

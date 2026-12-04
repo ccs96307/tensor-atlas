@@ -1,3 +1,4 @@
+import { vitModel } from './vit.mjs';
 import { kimiModel } from './kimi-k25.mjs';
 import { capturedModels } from './captured-families.mjs';
 import { config as llamaConfig, run as runLlama } from './llama.mjs';
@@ -145,4 +146,4 @@ function entry(id) {
     reference: architecture.reference ?? hf(id), implementation: runtimeLink('transformer.mjs'), revision, run: createRunner(config) };
 }
 
-export const models = [entry('transformer'), kimiModel, ...capturedModels, llama, entry('gpt2'), entry('bert'), entry('t5'), entry('mixtral')];
+export const models = [entry('transformer'), vitModel, kimiModel, ...capturedModels, llama, entry('gpt2'), entry('bert'), entry('t5'), entry('mixtral')];

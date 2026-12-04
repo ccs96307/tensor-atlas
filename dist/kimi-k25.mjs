@@ -1,3 +1,5 @@
+import { validatePinnedStep } from './pinned-tensors.mjs';
+
 const upstream = id => 'https://github.com/huggingface/transformers/blob/v5.25.1/src/transformers/models/' + id + '/modeling_' + id + '.py';
 export const kimiSources = {
   kimi: { name: 'modeling_kimi_k25.py', url: upstream('kimi_k25') },
@@ -196,28 +198,8 @@ export function validKimiMedia(inputs, media) {
 }
 
 export function validateKimiStep(expected, raw, tensor, n) {
-  function verify(data, target, contract) {
-    if (data.layout !== contract.layout || data.dtype !== contract.dtype ||
-        !same(target.dims, contract.shape(n)) || !same(target.storedView, contract.display(n)) ||
-        data.capture?.line !== contract.line || data.capture?.file !== contract.file ||
-        data.capture?.kind !== (contract.line === null ? 'input' : 'upstream') ||
-        (contract.dtype === 'bool' && !target.rows.every(row => row.every(value => typeof value === 'boolean'))) ||
-        (contract.dtype === 'int64' && !target.rows.every(row => row.every(Number.isSafeInteger)))) {
-      throw new Error('Invalid Kimi K2.5 tensor layout or provenance.');
-    }
-    Object.assign(target, { capture: { line: contract.line, file: contract.file }, dtype: contract.dtype, layout: contract.layout });
-  }
   const contract = expected.contract;
-  verify(raw, tensor, contract);
-  if ((tensor.variants?.length ?? 0) !== (contract.variants?.length ?? 0) ||
-      (tensor.attention ? tensor.causal : undefined) !== contract.causal ||
-      Boolean(tensor.routes) !== ((expected.operation ?? expected.id) === 'd2-router')) {
-    throw new Error('Invalid Kimi K2.5 tensor variants.');
-  }
-  contract.variants?.forEach((variant, index) => {
-    if (tensor.variants[index].label !== variant.label) throw new Error('Invalid Kimi K2.5 tensor variant.');
-    verify(raw.variants[index], tensor.variants[index], variant);
-  });
+  validatePinnedStep(contract, raw, tensor, n, 'Kimi K2.5', (expected.operation ?? expected.id) === 'd2-router');
   if (contract.layout === 'cache' && !same(tensor.rows, tensor.variants[0].rows)) {
     throw new Error('Invalid cache latent view.');
   }

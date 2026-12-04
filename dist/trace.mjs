@@ -1,3 +1,5 @@
+import { validatePinnedStep } from './pinned-tensors.mjs';
+import { vitAdapter, validViTInputs, validateViTTrace } from './vit.mjs';
 import { generationModel, validateGenerationTrace } from './kimi-k25-cache.mjs';
 import { kimiAdapter, kimiVideoModel, validKimiMedia, validateKimiFusion, validateKimiStep } from './kimi-k25.mjs';
 import { encoderAdapters, encoderCaptureStep } from './encoder-adapters.mjs';
@@ -13,6 +15,7 @@ export const browserRuntime = Object.freeze({
 export const pytorchRuntime = 'hf-llama-pytorch';
 export const pytorchAdapters = {
   ...capturedAdapters,
+  vit: vitAdapter,
   kimi_k25: kimiAdapter,
   ...encoderAdapters,
   mixtral: {
@@ -214,7 +217,7 @@ function validPyTorchRuntime(runtime, adapter, cached) {
     (!adapter.textSourceHash || runtime.textSourceSha256 === adapter.textSourceHash) &&
     runtime.attentionBackend === 'eager' && runtime.device === 'cpu' && runtime.useCache === cached &&
     (!cached || (adapter.cacheSourceHash && runtime.cacheSourceSha256 === adapter.cacheSourceHash)) &&
-    runtime.weights === 'seeded-random' && runtime.tokenizer === 'utf8-bytes' &&
+    runtime.weights === 'seeded-random' && runtime.tokenizer === (adapter.imageClassifier ? null : 'utf8-bytes') &&
     Number.isInteger(runtime.seed) && runtime.seed >= 0 && runtime.seed <= 2 ** 32 - 1;
 }
 
@@ -232,21 +235,25 @@ export function restoreSnapshot(models, snapshot) {
   const inputs = snapshot.inputs;
   const encoder = new TextEncoder();
   const inputLimit = model.config.context - (model.config.reservedTokens ?? (model.config.bert ? 2 : 1));
-  if (typeof inputs?.source !== 'string' || encoder.encode(inputs.source).length > inputLimit ||
-      (adapter?.multimodal && !validKimiMedia(inputs, model.config.media)) ||
-      (model.config.seq2seq && (typeof inputs.decoderPrefix !== 'string' || encoder.encode(inputs.decoderPrefix).length >= model.config.context))) {
+  const imageClassifier = adapter?.imageClassifier;
+  if (imageClassifier ? !validViTInputs(inputs, snapshot.tokens) :
+    typeof inputs?.source !== 'string' || encoder.encode(inputs.source).length > inputLimit ||
+    (adapter?.multimodal && !validKimiMedia(inputs, model.config.media)) ||
+    (model.config.seq2seq && (typeof inputs.decoderPrefix !== 'string' || encoder.encode(inputs.decoderPrefix).length >= model.config.context))) {
     throw new Error('Invalid trace inputs.');
   }
   const validTokens = tokens => Array.isArray(tokens) && tokens.length > 0 &&
     tokens.length <= model.config.context && tokens.every(isToken);
-  if (!validTokens(snapshot.tokens)) throw new Error('Invalid trace tokens.');
-  const sourceBytes = Array.from(encoder.encode(inputs.source), byte => byte + 3);
   const decoderIds = model.config.seq2seq ? [2, ...Array.from(encoder.encode(inputs.decoderPrefix), byte => byte + 3)] : null;
-  if (upstream) {
-    const expectedIds = model.config.bert ? [259, ...sourceBytes, 260] :
-      model.config.seq2seq ? [...sourceBytes, 1] :
-        [0, ...(adapter.multimodal ? Array(model.config.reservedTokens - 1).fill(model.config.mediaToken) : []), ...sourceBytes];
-    if (JSON.stringify(snapshot.tokens) !== JSON.stringify(expectedIds)) throw new Error('PyTorch input IDs do not match the recorded prompt.');
+  if (!imageClassifier) {
+    if (!validTokens(snapshot.tokens)) throw new Error('Invalid trace tokens.');
+    if (upstream) {
+      const sourceBytes = Array.from(encoder.encode(inputs.source), byte => byte + 3);
+      const expectedIds = model.config.bert ? [259, ...sourceBytes, 260] :
+        model.config.seq2seq ? [...sourceBytes, 1] :
+          [0, ...(adapter.multimodal ? Array(model.config.reservedTokens - 1).fill(model.config.mediaToken) : []), ...sourceBytes];
+      if (JSON.stringify(snapshot.tokens) !== JSON.stringify(expectedIds)) throw new Error('PyTorch input IDs do not match the recorded prompt.');
+    }
   }
   const validRankings = rankings => Array.isArray(rankings) && rankings.length === (model.config.bert ? 0 : 5) &&
     rankings.every(item => isToken(item?.id) && isProbability(item.p));
@@ -287,7 +294,8 @@ export function restoreSnapshot(models, snapshot) {
       tensor.routes = step.routes;
     }
     if (upstream) {
-      if (adapter.multimodal) validateKimiStep(expected, step, tensor, expected.queries ?? snapshot.tokens.length);
+      if (imageClassifier) validatePinnedStep(expected.contract, step, tensor, 0, model.title);
+      else if (adapter.multimodal) validateKimiStep(expected, step, tensor, expected.queries ?? snapshot.tokens.length);
       else if (adapter.encoder) {
         const contract = encoderCaptureStep(model, expected, snapshot.tokens.length, decoderIds?.length);
         validateCapturedFamilyStep(contract, step, tensor, snapshot.tokens.length);
@@ -307,6 +315,11 @@ export function restoreSnapshot(models, snapshot) {
 
   if (adapter?.multimodal) validateKimiFusion(trace, inputs, snapshot.tokens, model.config);
 
+  if (imageClassifier) {
+    const classes = snapshot.output?.classes;
+    validateViTTrace(trace, inputs, classes);
+    return { model, inputs, trace, ids: [], top: classes.map(({ id, p }) => ({ id, p, label: 'Class ' + id })) };
+  }
   const rankings = snapshot.output?.nextTokens;
   if (!validRankings(rankings)) throw new Error('Invalid output rankings.');
   if (cached) validateGenerationTrace(trace, snapshot.generation, rankings, snapshot.tokens.length);

@@ -303,3 +303,16 @@ dialog p{color:#c9bcd9;line-height:1.52}
 .flow-node.cache .glyph{color:#a3e8d6;background:#284b42}
 .cache-tensor-note{color:#ace9d9}
 .tensor-cell.cache-new-cell{box-shadow:inset 0 0 0 1px #9fe7d1}
+
+.image-run-input{display:flex;align-items:center;gap:10px;padding:7px 4px;color:#e9def4}
+.image-run-input [data-icon]{display:grid;place-items:center;width:35px;height:35px;border:1px solid #655240;border-radius:7px;background:#30251f;color:#f2cb91}
+.image-run-input strong,.image-run-input small{display:block}
+.image-run-input strong{font:700 .86rem var(--display)}
+.image-run-input small{margin-top:3px;color:#c7b8d7;font:.7rem var(--mono)}
+.vit-image-preview{background:linear-gradient(110deg,#282027,#1a172c);border-color:#604e58}
+.vit-image-preview .image-frame{width:88px}
+.vit-patch-grid{position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent calc(100% - 1px),#f9edff88 0),linear-gradient(transparent calc(100% - 1px),#f9edff88 0);background-size:25% 25%}
+.key-patch-focus{border-color:#f8c986}
+.vit-axes{color:#e7ccab}
+.tensor-cell.vit-cls-cell{box-shadow:inset 0 0 0 1px #ffc991a0}
+.tensor-cell.vit-cls-cell:focus-visible{outline:1px solid white}

@@ -51,7 +51,8 @@
     <section id="explorer" class="explorer" aria-label="Transformer explorer">
       <form class="runbar" id="run-form">
         <div class="prompt-fields">
-          <div class="prompt-wrap"><label for="prompt" id="prompt-label">INPUT TEXT</label><div class="prompt-line"><span data-icon="terminal"></span><input id="prompt" value="Hello, world!" autocomplete="off" spellcheck="false" aria-describedby="prompt-count prompt-error"><span id="prompt-count" class="byte-count"></span></div></div>
+          <div id="image-run-input" class="image-run-input" hidden><span data-icon="grid"></span><div><strong>Image input</strong><small>16 × 16 RGB · 16 patches</small></div></div>
+          <div class="prompt-wrap" id="prompt-wrap"><label for="prompt" id="prompt-label">INPUT TEXT</label><div class="prompt-line"><span data-icon="terminal"></span><input id="prompt" value="Hello, world!" autocomplete="off" spellcheck="false" aria-describedby="prompt-count prompt-error"><span id="prompt-count" class="byte-count"></span></div></div>
           <div class="prompt-wrap prefix-wrap" id="prefix-wrap" hidden><label for="prefix">DECODER PREFIX <small>OPTIONAL</small></label><div class="prompt-line"><span data-icon="terminal"></span><input id="prefix" value="Hi" autocomplete="off" spellcheck="false" aria-describedby="prefix-count prompt-error"><span id="prefix-count" class="byte-count"></span></div></div>
         </div>
         <div class="run-actions"><button class="run" type="submit"><span data-icon="play"></span><span id="run-label">Run forward pass</span></button></div>

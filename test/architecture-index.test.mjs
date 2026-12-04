@@ -25,9 +25,9 @@ test('the pinned upstream index contains distinct model types and valid source p
 });
 
 test('catalog status distinguishes PyTorch, browser demos, and registered-only model types', () => {
-  assert.deepEqual(filterIndex(catalog.entries, { status: 'pytorch' }).map(entry => entry.id), ['bert', 'glm', 'gpt2', 'kimi_k25', 'llama', 'mixtral', 'qwen2', 'qwen3', 't5']);
+  assert.deepEqual(filterIndex(catalog.entries, { status: 'pytorch' }).map(entry => entry.id), ['bert', 'glm', 'gpt2', 'kimi_k25', 'llama', 'mixtral', 'qwen2', 'qwen3', 't5', 'vit']);
   assert.deepEqual(filterIndex(catalog.entries, { status: 'browser' }).map(entry => entry.id), []);
-  assert.equal(coverage('vit'), 'index');
+  assert.equal(coverage('vit'), 'pytorch');
   assert(filterIndex(catalog.entries, { query: 'vit ViTConfig', family: 'Vision' }).some(entry => entry.id === 'vit'));
   assert(filterIndex(catalog.entries, { query: 'wav2vec2', family: 'Audio & speech' }).some(entry => entry.id === 'wav2vec2'));
   assert.equal(filterIndex(catalog.entries, { query: 'not-a-real-model-987654' }).length, 0);

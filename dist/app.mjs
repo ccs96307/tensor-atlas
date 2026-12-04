@@ -87,7 +87,8 @@ function jumpToGroup(key) {
   stop();
   const steps = roundSteps().filter(item => item.group === key);
   const target = result.rounds ? steps.find(item => item.cacheAction === (activeRound() ? 'read' : 'write')) :
-    steps.find(item => item.tone === 'attention');
+    model.config.imageClassifier ? steps.find(item => result.trace[item.id].attention || item.id === 'classification') :
+      steps.find(item => item.tone === 'attention');
   select(model.steps.indexOf(target ?? steps[0]));
   setFlowView('operations');
 }
@@ -121,6 +122,8 @@ function loadModel(entry, imported = null) {
     if (link.dataset.model === model.id) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
+  $('image-run-input').hidden = !config.imageClassifier;
+  $('prompt-wrap').hidden = Boolean(config.imageClassifier);
   $('prefix-wrap').hidden = !config.seq2seq;
   $('prompt-label').textContent = config.seq2seq ? 'SOURCE TEXT' : 'INPUT TEXT';
   const invalid = validateInputs();
@@ -145,7 +148,7 @@ function loadModel(entry, imported = null) {
   const initialStep = isPyTorch() && !model.captureOnly ? 0 : defaultStep;
   const linkedVariant = params.get('tensor');
   select(linkedStep < 0 ? initialStep : linkedStep, linkedVariant);
-  setFlowView(linkedStep < 0 && (!isPyTorch() || config.multimodal) ? 'map' : 'operations');
+  setFlowView(linkedStep < 0 && (!isPyTorch() || config.multimodal || config.imageClassifier) ? 'map' : 'operations');
   paintBlueprint();
 }
 
@@ -186,7 +189,7 @@ function updateRuntimeControls() {
       'PyTorch ' + runtime.torchVersion,
       'CPU · eager attention',
       'random weights (seed ' + runtime.seed + ')',
-      'UTF-8 bytes',
+      model.config.imageClassifier ? 'RGB image' : 'UTF-8 bytes',
       ...(result.rounds ? ['DynamicCache · greedy decode'] : []),
     ].join(' · ');
   }
@@ -293,7 +296,8 @@ function drawFlow() {
       v2: 'CONTEXTUALIZED PATCHES', projector: 'VISION HIDDEN STATE', fusion: 'TEXT EMBEDDINGS + PROJECTED FEATURES',
       d1: activeRound() ? 'NEW TOKEN + CACHED PREFIX' : 'FUSED SEQUENCE',
     };
-    before.textContent = (model.config.multimodal ? multimodalBefore[group.key] : null) ?? (group.key === 'input' ? 'INPUT TEXT' : group.key === 'decoder-input' ? 'DECODER PREFIX' : group.key === 'output' ? 'FINAL HIDDEN STATE' : 'INPUT HIDDEN STATE');
+    const imageBefore = group.key === 'image' ? 'INPUT IMAGE' : group.key === 'output' ? 'FINAL VISION SEQUENCE' : '[CLS] + PATCH TOKENS';
+    before.textContent = (model.config.imageClassifier ? imageBefore : model.config.multimodal ? multimodalBefore[group.key] : null) ?? (group.key === 'input' ? 'INPUT TEXT' : group.key === 'decoder-input' ? 'DECODER PREFIX' : group.key === 'output' ? 'FINAL HIDDEN STATE' : 'INPUT HIDDEN STATE');
     diagram.append(before);
     const column = document.createElement('div');
     column.className = 'flow-group';
@@ -324,7 +328,8 @@ function drawFlow() {
     diagram.append(column);
     const after = document.createElement('p');
     after.className = 'flow-caption flow-footer';
-    after.textContent = group.key === 'output' && !model.config.bert ? 'NEXT TOKEN DISTRIBUTION' : 'OUTPUT HIDDEN STATE';
+    after.textContent = group.key === 'output' && model.config.imageClassifier ? 'CLASS PROBABILITIES' :
+      group.key === 'output' && !model.config.bert ? 'NEXT TOKEN DISTRIBUTION' : 'OUTPUT HIDDEN STATE';
     if (visible.some(item => item.id.endsWith('-cross-attn'))) {
       const memory = create('button', 'memory-link', 'Inspect encoder memory · K / V');
       memory.type = 'button';
@@ -368,13 +373,20 @@ function drawInspector() {
   const shape = create('div', 'shape');
   shape.append(create('span', 'micro', isPyTorch() ? 'CAPTURED SHAPE' : tensor.variants ? 'VIEW SHAPE' : 'OUTPUT SHAPE'), create('code', '', '[' + selected.dims.join(' × ') + ']'));
   panel.append(shape);
+  const visionClassifier = model.config.imageClassifier;
   if (isPyTorch()) {
     const layout = selected.layout === 'heads' ? ' · Display rows are tokens, with heads flattened into columns.' : '';
     panel.append(create('p', 'capture-layout', selected.dtype + layout));
   }
   const video = model.config.media === 'video';
-  const showMedia = ['pixels', 'image-grid', 'video-grid'].includes(item.id) || (video && item.id === 'vision-norm');
-  const highlightPatch = showMedia ? drawInputMedia(panel, video, variant) : null;
+  const patchRows = visionClassifier && ['patches', 'conv', 'patch-embed'].includes(item.id);
+  const vitAttention = visionClassifier && selected.layout === 'attention';
+  const showMedia = ['pixels', 'image-grid', 'video-grid'].includes(item.id) || (video && item.id === 'vision-norm') ||
+    patchRows || vitAttention;
+  const highlightPatch = showMedia ? drawInputMedia(panel, video, variant, visionClassifier) : null;
+  const spatialToken = position => position ? 'P' + position : '[CLS]';
+  if (vitAttention) panel.append(create('p', 'capture-layout vit-axes', 'Rows · query  /  Columns · key'));
+
   if (model.config.multimodal && (item.id === model.config.media + '-mask' || item.id === 'fusion')) {
     panel.append(create('p', 'capture-layout image-slots', 'Rows 1–' + (model.config.reservedTokens - 1) +
       ' · ' + model.config.media + ' positions (zero-based)'));
@@ -387,7 +399,7 @@ function drawInspector() {
   }
   const view = create('div', 'inspector-view');
   const header = create('div', 'visual-head');
-  header.append(create('span', 'micro', tensor.attention ? 'ATTENTION MAP' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
+  header.append(create('span', 'micro', tensor.attention ? 'ATTENTION MAP' : vitAttention ? 'ATTENTION SCORES' : tokens ? 'TOKEN IDS' : 'TENSOR VALUES'));
   if (tensor.variants) {
     const variants = create('div', 'variants');
     tensor.variants.forEach((value, index) => {
@@ -417,22 +429,23 @@ function drawInspector() {
     view.append(tokenList);
   } else {
     const rows = selected.rows;
-    const shownRows = (tensor.attention || model.config.multimodal) ? rows.length : Math.min(rows.length, 8);
-    const shownCols = tensor.attention ? rows[0].length : Math.min(rows[0].length, 16);
-    const temporalAttention = video && tensor.attention && !tensor.causal;
+    const shownRows = (tensor.attention || model.config.multimodal || visionClassifier) ? rows.length : Math.min(rows.length, 8);
+    const shownCols = (tensor.attention || visionClassifier) ? rows[0].length : Math.min(rows[0].length, 16);
+    const scaledAttention = tensor.attention && ((video && !tensor.causal) || vitAttention);
     const range = rows.slice(0, shownRows).flatMap(row => row.slice(0, shownCols));
-    const floor = temporalAttention ? Math.min(...range) : 0;
-    const limit = temporalAttention ? Math.max(...range) : tensor.attention ? 1 : Math.max(0.01, ...range.map(Math.abs));
+    const floor = scaledAttention ? Math.min(...range) : 0;
+    const limit = scaledAttention ? Math.max(...range) : tensor.attention ? 1 : Math.max(0.01, ...range.map(Math.abs));
     const grid = create('div', 'tensor-grid');
-    grid.classList.toggle('temporal-attention', temporalAttention);
+    grid.classList.toggle('temporal-attention', video && scaledAttention);
+    grid.classList.toggle('vit-attention', vitAttention);
     grid.style.setProperty('--cols', shownCols);
-    if (tensor.attention) grid.style.setProperty('--cell-height', Math.min(12, Math.max(4, 128 / shownRows)) + 'px');
+    if (tensor.attention || vitAttention) grid.style.setProperty('--cell-height', Math.min(12, Math.max(4, 128 / shownRows)) + 'px');
     const legend = create('div', 'legend');
-    if (temporalAttention) legend.setAttribute('aria-label', 'Color range for the selected attention head');
+    if (scaledAttention) legend.setAttribute('aria-label', 'Color range for the selected attention head');
     legend.append(
-      create('span', '', temporalAttention ? floor.toFixed(4) : tensor.attention ? '0' : '−' + limit.toFixed(2)),
+      create('span', '', scaledAttention ? floor.toFixed(4) : tensor.attention ? '0' : '−' + limit.toFixed(2)),
       create('span', 'legend-bar'),
-      create('span', '', temporalAttention ? limit.toFixed(4) : tensor.attention ? '1' : '+' + limit.toFixed(2)),
+      create('span', '', scaledAttention ? limit.toFixed(4) : tensor.attention ? '1' : '+' + limit.toFixed(2)),
     );
     if (!tensor.attention) legend.children[1].style.background = 'linear-gradient(90deg,#86b7fb,#272044,#ddbdff)';
     const isSample = selected.truncated || shownRows < rows.length || shownCols < rows[0].length;
@@ -440,11 +453,15 @@ function drawInspector() {
     for (let row = 0; row < shownRows; row++) {
       for (let col = 0; col < shownCols; col++) {
         const value = rows[row][col];
-        const amount = temporalAttention ? (value - floor) / Math.max(1e-9, limit - floor) : Math.abs(Number(value)) / limit;
+        const amount = scaledAttention ? (value - floor) / Math.max(1e-9, limit - floor) : Math.abs(Number(value)) / limit;
         const masked = tensor.attention && tensor.causal !== false && col > row + (prior?.cacheLength ?? 0);
-        const framePair = temporalAttention ? ' · frame ' + (Math.floor(row / 8) + 1) + ' → ' + (Math.floor(col / 8) + 1) : '';
+        const framePair = video && scaledAttention ? ' · frame ' + (Math.floor(row / 8) + 1) + ' → ' + (Math.floor(col / 8) + 1) : '';
         const rowPosition = row + (item.cacheAction === 'write' ? prior?.cacheLength ?? 0 : 0);
-        const label = (item.cacheAction ? 'Position ' + rowPosition + ' · feature ' + col : '[' + row + ', ' + col + ']') + ' = ' + (selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value) + (masked ? ' (masked)' : '') + framePair;
+        const coordinate = vitAttention ? 'Query ' + spatialToken(row) + ' → key ' + spatialToken(col) :
+          patchRows ? 'Patch ' + (row + 1) + ' · feature ' + col :
+          operation === 'classification' ? 'Class ' + col :
+          item.cacheAction ? 'Position ' + rowPosition + ' · feature ' + col : '[' + row + ', ' + col + ']';
+        const label = coordinate + ' = ' + (selected.dtype === 'float32' || !isPyTorch() ? value.toFixed(5) : value) + (masked ? ' (masked)' : '') + framePair;
         const cell = create('button', 'tensor-cell');
         cell.type = 'button';
         if (prior && (item.cacheAction === 'write' || (item.cacheAction === 'reuse' && row >= prior.cacheLength) ||
@@ -452,17 +469,19 @@ function drawInspector() {
         if (['embed', model.config.media + '-mask', 'fusion'].includes(item.id) && !activeRound() && isMediaToken(result.ids[row])) {
           cell.classList.add('image-cell');
         }
-        if (temporalAttention) {
+        if (video && scaledAttention) {
           cell.classList.toggle('frame-row', row > 0 && row % 8 === 0);
           cell.classList.toggle('frame-col', col > 0 && col % 8 === 0);
         }
+        if (vitAttention && (row === 0 || col === 0)) cell.classList.add('vit-cls-cell');
         cell.tabIndex = row === 0 && col === 0 ? 0 : -1;
         cell.title = label;
         cell.setAttribute('aria-label', label);
         cell.style.background = masked ? '#171523' : value < 0 ? 'hsl(218 61% ' + (18 + amount * 58) + '%)' : 'hsl(266 66% ' + (22 + Math.sqrt(amount) * 58) + '%)';
         cell.onfocus = cell.onpointerenter = cell.onclick = () => {
           sample.textContent = label;
-          if (item.id === 'pixels') highlightPatch(row);
+          if (vitAttention) highlightPatch(row - 1, col - 1);
+          else if (patchRows || (item.id === 'pixels' && !visionClassifier)) highlightPatch(row);
         };
         cell.onkeydown = event => {
           const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -shownCols, ArrowDown: shownCols }[event.key];
@@ -479,9 +498,9 @@ function drawInspector() {
   }
   panel.append(view);
   if (tensor.routes) drawRoutes(panel, tensor.routes);
-  if (operation === 'head') {
+  if (operation === 'head' || operation === 'classification') {
     const output = create('div', 'code-card');
-    output.append(create('div', 'micro', 'TOP 5 NEXT TOKENS'));
+    output.append(create('div', 'micro', visionClassifier ? 'CLASS PROBABILITIES' : 'TOP 5 NEXT TOKENS'));
     const list = create('div', 'ranking');
     list.style.marginTop = '8px';
     for (const token of round?.nextTokens ?? result.top) {
@@ -500,12 +519,16 @@ function drawInspector() {
   const source = create('div', 'code-card provenance');
   if (isPyTorch()) {
     const line = selected.capture.line;
-    source.append(create('div', 'micro', 'CAPTURED PYTORCH TENSOR'));
+    source.append(create('div', 'micro', selected.capture.kind === 'derived' ? 'DERIVED PATCH VIEW' : 'CAPTURED PYTORCH TENSOR'));
     if (line) {
       const ref = kimiSources[selected.capture.file];
       const name = ref?.name ?? 'modeling_' + (activeAdapter().source ?? model.id) + '.py';
       source.append(sourceLink('Executed ' + name + ' · L' + line, (ref?.url ?? model.reference) + '#L' + line, 'upstream-source'));
-    } else source.append(create('p', 'provenance-copy', 'Input tensor passed to ' + activeAdapter().className + '.forward.'));
+    } else {
+      source.append(create('p', 'provenance-copy', selected.capture.kind === 'derived' ?
+        'The exporter rearranges the captured Conv2d input into patch rows without changing any values.' :
+        'Input tensor passed to ' + activeAdapter().className + '.forward.'));
+    }
   } else {
     source.append(create('div', 'micro', importedSnapshot ? 'IMPORTED TRACE · TENSOR PROVENANCE' : 'LIVE RUN · TENSOR PROVENANCE'));
     source.append(create('p', 'provenance-copy', browserRuntime.engine + ' · ' + browserRuntime.weights + ' weights · ' + browserRuntime.tokenizer));
@@ -527,9 +550,10 @@ function drawInspector() {
   panel.append(source);
 }
 
-function drawInputMedia(panel, isVideo, activeFrame) {
+function drawInputMedia(panel, isVideo, activeFrame, spatial = false) {
   const { width, height, rgb, frames = [rgb] } = isVideo ? runInputs.video : runInputs.image;
   const strip = create('div', isVideo ? 'video-filmstrip' : 'image-preview');
+  if (spatial) strip.classList.add('vit-image-preview');
   const detail = create('span', 'media-detail', width + ' × ' + height + ' RGB · ' + (width * height / 16) + ' patches' +
     (isVideo ? ' per frame' : ''));
   const overlays = frames.map((pixels, index) => {
@@ -549,7 +573,11 @@ function drawInputMedia(panel, isVideo, activeFrame) {
     ctx.putImageData(image, 0, 0);
     const overlay = create('div', 'image-patch-focus');
     overlay.hidden = true;
-    frame.append(canvas, overlay);
+    frame.append(canvas);
+    const keyOverlay = create('div', 'image-patch-focus key-patch-focus');
+    keyOverlay.hidden = true;
+    if (spatial) frame.append(create('div', 'vit-patch-grid'), keyOverlay);
+    frame.append(overlay);
     if (isVideo) {
       const figure = create('figure', index === activeFrame ? 'selected-frame' : '');
       figure.append(frame, create('figcaption', '', label));
@@ -559,18 +587,28 @@ function drawInputMedia(panel, isVideo, activeFrame) {
       meta.append(create('strong', '', 'Recorded image'), detail);
       strip.append(frame, meta);
     }
-    return overlay;
+    return { overlay, keyOverlay };
   });
   panel.append(strip);
   if (isVideo) panel.append(detail);
-  return patch => {
-    const overlay = overlays[activeFrame];
-    const row = Math.floor(patch / 4), col = patch % 4;
-    overlay.hidden = false;
-    overlay.style.left = col * 25 + '%';
-    overlay.style.top = row * 4 * 100 / height + '%';
+  function showPatch(overlay, patch) {
+    overlay.hidden = patch < 0;
+    if (overlay.hidden) return;
+    overlay.style.left = patch % 4 * 25 + '%';
+    overlay.style.top = Math.floor(patch / 4) * 4 * 100 / height + '%';
     overlay.style.height = 4 * 100 / height + '%';
-    detail.textContent = 'Patch ' + patch + ' · row ' + row + ', column ' + col;
+  }
+  return (patch, key) => {
+    const { overlay, keyOverlay } = overlays[isVideo ? activeFrame : 0];
+    showPatch(overlay, patch);
+    if (key !== undefined) {
+      showPatch(keyOverlay, key);
+      const position = i => i < 0 ? '[CLS]' : 'P' + (i + 1);
+      detail.textContent = 'Query ' + position(patch) + ' · key ' + position(key);
+    } else {
+      detail.textContent = spatial ? 'Patch P' + (patch + 1) :
+        'Patch ' + patch + ' · row ' + Math.floor(patch / 4) + ', column ' + (patch % 4);
+    }
   };
 }
 
@@ -653,7 +691,7 @@ function updateStepLink() {
   const step = selectedStep();
   const url = new URL(location.pathname, location.origin);
   url.searchParams.set('model', model.id);
-  if (isExample() || model.config.cacheReplay || model.config.media === 'video') url.searchParams.set('example', exampleKey());
+  if (isExample() || model.config.imageClassifier || model.config.cacheReplay || model.config.media === 'video') url.searchParams.set('example', exampleKey());
   url.searchParams.set('step', step.id);
   const selected = result.trace[step.id].variants?.[variant];
   if (selected) url.searchParams.set('tensor', selected.label);
@@ -689,7 +727,7 @@ $('export-trace').onclick = () => {
 
 function showImportedTrace(snapshot, updateUrl) {
   const restored = restoreSnapshot(models, snapshot);
-  prompt.value = restored.inputs.source;
+  prompt.value = restored.inputs.source ?? '';
   if (restored.model.config.seq2seq) prefix.value = restored.inputs.decoderPrefix;
   if (updateUrl) {
     const url = new URL(location.pathname, location.origin);
@@ -772,6 +810,10 @@ $('next').onclick = () => { stop(); select(current + 1); };
 $('play').onclick = togglePlay;
 timeline.oninput = () => { stop(); select(Number(timeline.value)); };
 function validateInputs() {
+  if (model.config.imageClassifier) {
+    error.hidden = true;
+    return null;
+  }
   const max = model.config.context - (model.config.reservedTokens ?? (model.config.bert ? 2 : 1));
   const inputs = [{ input: prompt, label: model.config.seq2seq ? 'Source text' : 'Input text', count: $('prompt-count'), max }];
   if (model.config.seq2seq) inputs.push({ input: prefix, label: 'Decoder prefix', count: $('prefix-count'), max: model.config.context - 1 });

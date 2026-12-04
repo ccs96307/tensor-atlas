@@ -8,6 +8,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | --- | --- | --- |
 | [Qwen2 / 2.5 text](https://ccs96307.github.io/tensor-atlas/?model=qwen2&example=qwen2-pytorch#explorer) | 20 steps | Biased Q/K/V projections, rotary embedding, grouped-query attention |
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
+| [Vision Transformer (ViT)](https://ccs96307.github.io/tensor-atlas/?model=vit&example=vit-pytorch#explorer) | 42 steps | RGB patches, full bidirectional attention, and CLS classification |
 | [Kimi K2.5 image + text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-pytorch#explorer) | 25 steps | Vision attention, 2 × 2 patch merge, image–text fusion, MLA and MoE |
 | [Kimi K2.5 video + text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k25&example=kimi_k25-video-pytorch#explorer) | 27 steps | Cross-frame attention, temporal scatter and pooling, video–text fusion |
 | [Kimi K2 text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k2&example=kimi_k2-pytorch#explorer) | 22 steps | Compressed KV, multi-head latent attention, routed and shared experts |
@@ -68,7 +69,7 @@ python capture/family_trace.py glm --prompt "Hello, GLM!" --output glm-trace.jso
 
 On GitHub Pages, choose **Import trace**, select `llama-trace.json`, and click **Replay PyTorch trace**. The page replays captured values locally. **Return to browser demo** switches to the JavaScript implementation.
 
-The text-only capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews normally contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
+The Transformers 4.53.3 capture adapters verify the installed modeling source against v4.53.3 and call the corresponding upstream model once. Hooks observe module outputs. Scoped Python tracing captures Q/K/V around Llama RoPE and after GPT-2’s fused projection. GPT-2 also records the learned position embeddings and their sum with the token embeddings. The JSON preserves the original shapes, dtypes, input IDs, output top-k, and source lines. Tensor previews normally contain the first 12 rows and 16 columns of each display view. Head views display one token per row and concatenate head channels into columns.
 
 BERT captures its encoder output and both directions of attention. T5 accepts independent source text and decoder prefixes, shows the unmasked learned position bias reused within each stack, and preserves the rectangular cross-attention matrix. Mixtral records the selected experts and their normalized coefficients from its router.
 
@@ -128,6 +129,18 @@ To regenerate the bundled cache runs:
 python capture/kimi_k25_trace.py --prompt "Describe this image." --decode-steps 3 --output dist/kimi_k25-cache-pytorch-example.json
 python capture/kimi_k25_trace.py --video --decode-steps 3 --output dist/kimi_k25-video-cache-pytorch-example.json
 ```
+
+### Capture standalone ViT image classification
+
+[Replay the ViT example](https://ccs96307.github.io/tensor-atlas/?model=vit&example=vit-pytorch#explorer). The exporter runs `ViTForImageClassification` once using the same Python 3.12, PyTorch 2.7.1, and Transformers 5.25.1 environment as the Kimi capture. It resizes the input to 16 × 16 RGB, then records 42 operations spanning the strided patch convolution, position embeddings, three encoder blocks, and the [CLS] classifier. The patch channel views rearrange the captured convolution input. Each encoder block includes all four 17 × 17 attention heads, both raw scores and softmax weights.
+
+```sh
+python capture/vit_trace.py --image photo.png --output vit-trace.json
+python capture/vit_trace.py --output dist/vit-pytorch-example.json
+python -m unittest discover -s capture -p test_vit_trace.py
+```
+
+Use **Import trace** to load a local JSON. Select a patch row or attention cell to locate it in the input image. The five generic classes demonstrate how the linear head and softmax work on a miniature model with seeded random weights.
 
 ## Add an architecture
 

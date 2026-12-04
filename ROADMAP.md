@@ -68,7 +68,7 @@ Exit criterion. Contributors can add a verified model without editing the explor
 - [x] Add Kimi K2.5 image + text replay with separate input paths, vision attention, multimodal projection and fusion, MLA, and MoE.
 - [x] Add Kimi K2.5 video replay with cross-frame attention, temporal merge, and video–text fusion.
 - [x] Add Kimi K2.5 image and video KV-cache replay across prefill and greedy decode steps.
-- [ ] Add a standalone ViT replay.
+- [x] Add a standalone ViT classification replay with patch projection, per-layer attention, and CLS readout.
 - [ ] Support architecture discovery from installed Hugging Face configs or exported model graphs. Keep manual overrides for semantic grouping and source provenance.
 - [ ] Add a release and compatibility process for incoming model families, upstream changes, fixtures, and community contributions.
 
