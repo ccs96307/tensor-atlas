@@ -2,6 +2,8 @@ import { validRgbImage } from './pinned-tensors.mjs';
 import { windowContext, windowDecoderViews } from './window-attention.mjs';
 
 const file = 'qwen3_vl';
+const videoContext = 64;
+export const qwen3vlVideoExample = 'qwen3_vl-video-pytorch';
 const heads = 4;
 const width = 32;
 const { tokens, sequence, attention } = windowDecoderViews(file, width, heads, 2);
@@ -9,7 +11,7 @@ const reference = 'https://github.com/huggingface/transformers/blob/v5.25.1/src/
 export const qwen3vlAdapter = {
   kind: 'hf-qwen3_vl-pytorch', example: 'qwen3_vl-pytorch', className: 'Qwen3VLForConditionalGeneration',
   sourceHash: '7f89585536be4f97f77cb37c8f3d5d80720fd541f6b81fe3b620fbac1e68117b',
-  transformersVersion: '5.25.1', multimodal: true, pinnedTensors: true,
+  transformersVersion: '5.25.1', extraExamples: [qwen3vlVideoExample], multimodal: true, pinnedTensors: true,
 };
 
 function matrix(rows, columns, line, dtype = 'float32') {
@@ -109,33 +111,125 @@ export const qwen3vlModel = {
   ],
 };
 
-export function rasterPatch(index) {
-  const group = Math.floor(index / 4);
+const videoPreview = { rows: videoContext, columns: videoContext };
+function videoContract(contract) {
+  if (contract.layout === 'sequence') return { ...contract, preview: { rows: videoContext, columns: 16 } };
+  if (['tokens', 'attention', 'mrope'].includes(contract.layout)) return { ...contract, preview: videoPreview };
+  return contract;
+}
+
+const chunkShape = () => [8, 8];
+const videoAttention = {
+  ...visionAttention, shape: () => [1, heads, 8, 8], display: chunkShape, attentionViews: 8,
+  variants: [1, 2].flatMap(group => visionAttention.variants.map(head => ({
+    ...head, label: 'Group ' + group + ' · ' + head.label, shape: chunkShape, display: chunkShape,
+  }))),
+};
+
+const videoOverrides = {
+  tokens: { label: 'Prompt, timestamps and video slots',
+    copy: 'Each temporal group starts with a timestamp in seconds, encoded as text. Vision boundary IDs surround the two video slots for that group.' },
+  pixels: { label: 'Packed two-frame patches',
+    copy: 'Each packed patch contains two frames, three channels and a 4 × 4 spatial area. Select one of the four frames to inspect its captured red-channel slice.',
+    contract: { ...packed, variants: [1, 2, 3, 4].map(i => ({ label: 'Frame ' + i, ...matrix(8, 16, null) })) } },
+  'image-grid': { id: 'video-grid', label: 'Video grid',
+    copy: 'Four input frames make two temporal groups. Each group has two patch rows and four patch columns.' },
+  project: { label: 'Merge final video patches',
+    copy: 'The merger combines adjacent spatial patches independently in each group, producing two vectors per frame pair.' },
+  'image-mask': { id: 'video-mask', label: 'Video placeholder mask',
+    copy: 'True marks the two pairs of video slots. The timestamp and vision boundary positions stay in the text sequence.',
+    contract: videoContract({ ...sequence(1077, 1), dtype: 'bool' }) },
+  fusion: { label: 'Insert the final video vectors',
+    copy: 'Masked scatter inserts the terminal merger’s two vectors per group. Timestamp and boundary embeddings keep their original values.',
+    contract: videoContract(sequence(1194)) },
+  head: { contract: videoContract(sequence(1365, 263)) },
+  mrope: { copy: 'The captured Time row is a position index. Both video slots in a temporal group share that index. Timestamp text provides the seconds separately.' },
+};
+
+export const qwen3vlVideoModel = {
+  ...qwen3vlModel,
+  description: 'Follow four frames through two temporal groups, then trace timestamp tokens, M-RoPE positions, and three DeepStack additions.',
+  config: { ...qwen3vlModel.config, context: videoContext, media: 'video', mediaToken: 260, maxTokenId: 262,
+    videoExample: qwen3vlVideoExample, tokenLabels: { 261: '⟨VISION START⟩', 262: '⟨VISION END⟩' } },
+  groups: qwen3vlModel.groups.map(group => group.key === 'image' ? { ...group, label: 'Packed video patches', index: 'VID' } :
+    group.key === 'projector' ? { ...group, label: 'Final video merger' } :
+    group.key === 'fusion' ? { ...group, label: 'Video–text fusion' } : group),
+  steps: qwen3vlModel.steps.map(step => {
+    const contract = { ...videoContract(step.contract),
+      ...(step.contract.variants ? { variants: step.contract.variants.map(videoContract) } : {}) };
+    if (/^v[123]-attn$/.test(step.id)) {
+      return { ...step, copy: 'The eager vision kernel runs a separate 8 × 8 attention matrix for each temporal group. Switch group and head to inspect both sets.',
+        contract: videoAttention };
+    }
+    if (/^d[123]-inject$/.test(step.id)) {
+      return { ...step, copy: 'Add the visual features to the four video positions after this block. The timestamp and text positions keep their values.',
+        contract };
+    }
+    return { ...step, contract, ...videoOverrides[step.id] };
+  }),
+};
+
+export function timestampLabel(a, b) {
+  const deciseconds = Math.floor((a + b + 100) / 200);
+  return '<' + Math.floor(deciseconds / 10) + '.' + (deciseconds % 10) + ' seconds>';
+}
+
+export function qwen3vlVideoPrefix(video) {
+  const timestamps = video.timestampsMs;
+  return [0, ...[0, 2].flatMap(start =>
+    [...timestampLabel(timestamps[start], timestamps[start + 1])].map(char => char.charCodeAt(0) + 3)
+      .concat(261, 260, 260, 262))];
+}
+
+export function rasterPatch(index, height = 16) {
+  const group = Math.floor(index % height / 4);
   const offset = index % 4;
   return (Math.floor(group / 2) * 2 + Math.floor(offset / 2)) * 4 + (group % 2) * 2 + offset % 2;
 }
 
-export function validQwen3vlInputs(inputs) {
-  return inputs.video === undefined && validRgbImage(inputs.image, 16, 16);
+export function validQwen3vlInputs(inputs, video) {
+  if (!video) return validRgbImage(inputs?.image, 16, 16);
+  const clip = inputs?.video;
+  return inputs.image === undefined && clip?.width === 16 && clip.height === 8 &&
+    Array.isArray(clip.frames) && clip.frames.length === 4 &&
+    clip.frames.every(rgb => validRgbImage({ width: 16, height: 8, rgb }, 16, 8)) &&
+    Array.isArray(clip.timestampsMs) && clip.timestampsMs.length === 4 && clip.timestampsMs.every((value, i, list) =>
+      Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER / 2 - 100 &&
+      (i === 0 ? value === 0 : list[i - 1] < value));
 }
 
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export function validateQwen3vlTrace(trace, inputs, ids) {
-  if (!equal(trace['image-grid'].rows, [[1, 4, 4]])) throw new Error('Invalid Qwen3-VL image grid.');
-  if (!trace.pixels.rows.every((row, i) => row.every((value, j) => {
-    const patch = rasterPatch(i);
-    const y = Math.floor(patch / 4) * 4 + Math.floor(j / 4);
-    const x = (patch % 4) * 4 + j % 4;
-    return Math.abs(value - (inputs.image.rgb[(y * 16 + x) * 3] / 127.5 - 1)) < 1e-6;
-  }))) throw new Error('Recorded Qwen3-VL patches do not match the image.');
-
-  const isImage = index => ids[index] === qwen3vlModel.config.mediaToken;
-  if (!trace.fusion.rows.every((row, i) => trace['image-mask'].rows[i][0] === isImage(i) &&
-    equal(row, isImage(i) ? trace.project.rows[i - 1] : trace.embed.rows[i]))) {
-    throw new Error('Recorded Qwen3-VL fusion does not match its image slots.');
+  const video = inputs.video !== undefined;
+  const grid = video ? trace['video-grid'] : trace['image-grid'];
+  if (!equal(grid.rows, video ? [[2, 2, 4]] : [[1, 4, 4]])) throw new Error('Invalid Qwen3-VL visual grid.');
+  function matchesPatches(rows, rgb, height) {
+    return rows.every((row, i) => row.every((value, j) => {
+      const patch = rasterPatch(i, height);
+      const y = Math.floor(patch / 4) * 4 + Math.floor(j / 4);
+      const x = (patch % 4) * 4 + j % 4;
+      return Math.abs(value - (rgb[(y * 16 + x) * 3] / 127.5 - 1)) < 1e-6;
+    }));
   }
-  const grid = [[0, 1, 1, 1, 1], [0, 1, 1, 2, 2], [0, 1, 2, 1, 2]];
-  if (!trace.mrope.rows.every((row, axis) => row.every((value, i) => value === (i < 5 ? grid[axis][i] : i - 2)))) {
+  const validPixels = video ? trace.pixels.variants.every((frame, i) => matchesPatches(frame.rows, inputs.video.frames[i], 8)) &&
+    equal(trace.pixels.rows, [trace.pixels.variants[0], trace.pixels.variants[2]].flatMap(frame => frame.rows)) :
+    matchesPatches(trace.pixels.rows, inputs.image.rgb, 16);
+  if (!validPixels) throw new Error('Recorded Qwen3-VL patches do not match the input media.');
+
+  const mediaMask = video ? trace['video-mask'] : trace['image-mask'];
+  const mediaPositions = ids.flatMap((id, index) => id === (video ? 260 : 259) ? [index] : []);
+  const visualRow = index => mediaPositions.indexOf(index);
+  if (!trace.fusion.rows.every((row, i) => {
+    const index = visualRow(i);
+    return mediaMask.rows[i][0] === (index >= 0) && equal(row, index >= 0 ? trace.project.rows[index] : trace.embed.rows[i]);
+  })) throw new Error('Recorded Qwen3-VL fusion does not match its visual slots.');
+  const imagePositions = [[0, 1, 1, 1, 1], [0, 1, 1, 2, 2], [0, 1, 2, 1, 2]];
+  const expectedPosition = (axis, i) => {
+    if (!video) return i < 5 ? imagePositions[axis][i] : i - 2;
+    const slot = visualRow(i);
+    return slot < 0 || axis === 2 ? i : mediaPositions[slot - slot % 2];
+  };
+  if (!trace.mrope.rows.every((row, axis) => row.every((value, i) => value === expectedPosition(axis, i)))) {
     throw new Error('Invalid Qwen3-VL multimodal positions.');
   }
   for (const { vision, decoder, step } of qwen3vlModel.deepstackLinks) {
@@ -143,8 +237,8 @@ export function validateQwen3vlTrace(trace, inputs, ids) {
     const [after, before, addend] = layer.variants;
     if (!equal(after.rows, layer.rows) || !equal(before.rows, trace['d' + decoder + '-out'].rows) ||
         !equal(addend.rows, trace['v' + vision + '-deepstack'].rows) ||
-        !after.rows.every((row, i) => row.every((value, j) => isImage(i) ?
-          Math.abs(value - (before.rows[i][j] + addend.rows[i - 1][j])) < 1e-6 : value === before.rows[i][j]))) {
+        !after.rows.every((row, i) => row.every((value, j) => visualRow(i) >= 0 ?
+          Math.abs(value - (before.rows[i][j] + addend.rows[visualRow(i)][j])) < 1e-6 : value === before.rows[i][j]))) {
       throw new Error('Recorded Qwen3-VL DeepStack addition is inconsistent.');
     }
   }

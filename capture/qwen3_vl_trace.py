@@ -1,10 +1,11 @@
-"""Capture a single Qwen3-VL image and text prefill, including DeepStack."""
+"""Capture a single Qwen3-VL multimodal prefill, including DeepStack."""
 
 import argparse
 import json
 from pathlib import Path
 import sys
 
+from PIL import Image
 import torch
 from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration
 from transformers.models.qwen3_vl import modeling_qwen3_vl as qwen
@@ -17,16 +18,22 @@ VERSION = "5.25.1"
 SOURCE_HASH = "7f89585536be4f97f77cb37c8f3d5d80720fd541f6b81fe3b620fbac1e68117b"
 IMAGE_ID = 259
 PATCH = 4
+VIDEO_ID = 260
+VISION_START = 261
+VISION_END = 262
+VIDEO_CONTEXT = 64
+VIDEO_HEIGHT = 8
 
 
-def model_for(seed):
+def model_for(seed, video=False):
     vision = Qwen3VLVisionConfig(depth=3, hidden_size=32, intermediate_size=64, num_heads=4, patch_size=PATCH,
                                  out_hidden_size=32, num_position_embeddings=16, deepstack_visual_indexes=(0, 1, 2))
-    text = Qwen3VLTextConfig(vocab_size=260, hidden_size=32, intermediate_size=64, num_hidden_layers=4,
-                             num_attention_heads=4, num_key_value_heads=2, head_dim=8, max_position_embeddings=CONTEXT,
+    text = Qwen3VLTextConfig(vocab_size=263 if video else 260, hidden_size=32, intermediate_size=64, num_hidden_layers=4,
+                             num_attention_heads=4, num_key_value_heads=2, head_dim=8, max_position_embeddings=VIDEO_CONTEXT if video else CONTEXT,
                              pad_token_id=2, use_cache=False,
                              rope_parameters={"rope_type": "default", "rope_theta": 500000.0, "mrope_section": [2, 1, 1]})
-    config = Qwen3VLConfig(text_config=text, vision_config=vision, image_token_id=IMAGE_ID, video_token_id=260)
+    config = Qwen3VLConfig(text_config=text, vision_config=vision, image_token_id=IMAGE_ID, video_token_id=VIDEO_ID,
+                          vision_start_token_id=VISION_START, vision_end_token_id=VISION_END)
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
         model = Qwen3VLForConditionalGeneration(config).eval()
@@ -47,7 +54,63 @@ def arguments_for(rgb, prompt):
             "mm_token_type_ids": (ids == IMAGE_ID).int(), "use_cache": False}
 
 
-def view(tensor, line, layout):
+def read_clip(path=None):
+    if path is None:
+        frames = [bytes(channel for y in range(VIDEO_HEIGHT) for x in range(SIZE) for channel in (
+            (249, 202, 126) if (x - center) ** 2 + (y - 3) ** 2 <= 4 else
+            (84, 190, 194) if y >= 6 else (28, 40, 80)
+        )) for center in (2, 5, 10, 13)]
+        return frames, [0, 1000, 2000, 3000]
+    with Image.open(path) as clip:
+        count = getattr(clip, "n_frames", 1)
+        if count < 4:
+            raise ValueError("The animated image needs at least four frames.")
+        chosen = {(count - 1) * i // 3 for i in range(4)}
+        frames, timestamps = [], []
+        elapsed = 0
+        for index in range(count):
+            clip.seek(index)
+            clip.load()
+            if index in chosen:
+                frames.append(clip.convert("RGB").resize((SIZE, VIDEO_HEIGHT), Image.Resampling.BICUBIC).tobytes())
+                timestamps.append(elapsed)
+            elapsed += max(1, int(clip.info.get("duration", 100) or 100))
+        return frames, timestamps
+
+
+def timestamp_label(a, b):
+    # Integer arithmetic makes midpoint rounding reproducible by the browser validator.
+    deciseconds = (a + b + 100) // 200
+    return f"<{deciseconds // 10}.{deciseconds % 10} seconds>"
+
+
+def video_arguments(frames, timestamps, prompt):
+    tokens = [0]
+    for start in (0, 2):
+        label = timestamp_label(*timestamps[start:start + 2])
+        tokens.extend([*(byte + 3 for byte in label.encode("ascii")), VISION_START, VIDEO_ID, VIDEO_ID, VISION_END])
+    remaining = VIDEO_CONTEXT - len(tokens)
+    encoded = prompt.encode("utf-8")
+    if len(encoded) > remaining:
+        raise ValueError(f"Limit the prompt to {remaining} UTF-8 bytes for this clip.")
+    tokens.extend(byte + 3 for byte in encoded)
+    ids = torch.tensor([tokens])
+    video = torch.tensor([list(frame) for frame in frames], dtype=torch.float32)
+    video = (video.reshape(2, 2, VIDEO_HEIGHT, SIZE, 3).permute(0, 1, 4, 2, 3) / 127.5 - 1)
+    patches = video.reshape(2, 2, 3, 1, 2, PATCH, 2, 2, PATCH).permute(0, 3, 6, 4, 7, 2, 1, 5, 8)
+    return {"input_ids": ids, "pixel_values_videos": patches.reshape(16, 96),
+            "video_grid_thw": torch.tensor([[2, 2, 4]]), "mm_token_type_ids": (ids == VIDEO_ID).int() * 2,
+            "use_cache": False}
+
+
+def view(tensor, line, layout, video=False):
+    if video and layout in ("sequence", "tokens", "attention", "mrope"):
+        value = tensor[:, 0] if layout == "mrope" else tensor
+        cutoff = {"rows": VIDEO_CONTEXT, "columns": VIDEO_CONTEXT if layout != "sequence" else 16}
+        result = sample(Observation(value, line, "matrix" if layout == "mrope" else layout), limits=cutoff)
+        result.update(shape=list(tensor.shape), layout=layout)
+        result["capture"]["file"] = "qwen3_vl" if line else None
+        return result
     if layout not in ("patches", "mrope"):
         return window_tensor_view(tensor, line, layout, "qwen3_vl")
     matrix = tensor[:, 0] if layout == "mrope" else tensor
@@ -66,9 +129,14 @@ def record(model, arguments):
     steps, hooks = [], []
     vision_groups = {block.attn: f"v{i + 1}" for i, block in enumerate(vision.blocks)}
     injection = 0
+    video = "video_grid_thw" in arguments
+    vision_chunks = {}
+
+    def tensor_view(tensor, line, layout):
+        return view(tensor, line, layout, video)
 
     def save(group, key, tensor, line, layout="sequence", **extra):
-        steps.append({"group": group, "id": key, **view(tensor, line, layout), **extra})
+        steps.append({"group": group, "id": key, **tensor_view(tensor, line, layout), **extra})
 
     def hook(module, group, key, line, layout="sequence"):
         hooks.append(module.register_forward_hook(
@@ -81,13 +149,25 @@ def record(model, arguments):
             visual = module in vision_groups
             group = vision_groups[module] if visual else f"d{module.layer_idx + 1}"
             weights = value[1]
-            variants = [{"label": f"H{i + 1}", **view(head, 236, "attention")} for i, head in enumerate(weights[0])]
+            if video and visual:
+                chunks = vision_chunks.setdefault(group, [])
+                chunks.append(weights)
+                if len(chunks) == 1:
+                    return eager_return
+                variants = [
+                    {"label": f"Group {t + 1} · H{i + 1}", **tensor_view(head, 236, "attention")}
+                    for t, chunk in enumerate(chunks) for i, head in enumerate(chunk[0])
+                ]
+                weights = chunks[0]
+                vision_chunks.pop(group)
+            else:
+                variants = [{"label": f"H{i + 1}", **tensor_view(head, 236, "attention")} for i, head in enumerate(weights[0])]
             save(group, group + "-attn", weights, 236, "attention", variants=variants, attention={"causal": not visual})
         return eager_return
 
     def placeholder_return(_frame, event, value):
         if event == "return" and value is not None:
-            save("fusion", "image-mask", value[0], 1069)
+            save("fusion", "video-mask" if video else "image-mask", value[int(video)], 1077 if video else 1069)
         return placeholder_return
 
     def injection_return(frame, event, value):
@@ -96,7 +176,7 @@ def record(model, arguments):
             injection += 1
             group = f"d{injection}"
             before = before_injection.pop(group)
-            variants = [{"label": label, **view(tensor, line, layout)} for label, tensor, line, layout in (
+            variants = [{"label": label, **tensor_view(tensor, line, layout)} for label, tensor, line, layout in (
                 ("After addition", value, 847, "sequence"),
                 ("Before addition", before, 823, "sequence"),
                 ("Visual addend", frame.f_locals["visual_embeds"], 844, "matrix"),
@@ -118,8 +198,15 @@ def record(model, arguments):
     save("text", "tokens", ids, None, "tokens", tokens=ids[0].tolist())
     hook(text.embed_tokens, "text", "embed", 1162)
     def record_vision_input(_module, args, kwargs):
-        save("image", "pixels", args[0], None, "patches")
-        save("image", "image-grid", kwargs["grid_thw"], None, "matrix")
+        extra = {}
+        if video:
+            pairs = args[0].reshape(2, 8, 3, 2, 16)
+            extra["variants"] = [
+                {"label": f"Frame {2 * group + frame + 1}", **tensor_view(patches[:, 0, frame], None, "matrix")}
+                for group, patches in enumerate(pairs) for frame in range(2)
+            ]
+        save("image", "pixels", args[0], None, "patches", **extra)
+        save("image", "video-grid" if video else "image-grid", kwargs["grid_thw"], None, "matrix")
 
     hooks.append(vision.register_forward_pre_hook(record_vision_input, with_kwargs=True))
     hook(vision.patch_embed, "image", "patch-embed", 106, "matrix")
@@ -132,7 +219,7 @@ def record(model, arguments):
         hook(vision.deepstack_merger_list[i - 1], group, group + "-deepstack", 711, "matrix")
     hook(vision.merger, "projector", "project", 716, "matrix")
     hooks.append(text.register_forward_pre_hook(
-        lambda _module, _args, kw: save("fusion", "fusion", kw["inputs_embeds"], 1185), with_kwargs=True
+        lambda _module, _args, kw: save("fusion", "fusion", kw["inputs_embeds"], 1194 if video else 1185), with_kwargs=True
     ))
     hooks.append(text.rotary_emb.register_forward_pre_hook(
         lambda _module, args: save("fusion", "mrope", args[1], 811, "mrope")
@@ -166,11 +253,18 @@ def record(model, arguments):
     return steps, output
 
 
-def export(prompt, seed=42, image=None):
+def export(prompt, seed=42, image=None, *, video=False, clip=None):
     check_runtime(qwen, SOURCE_HASH, version=VERSION)
-    rgb = read_image(image)
-    arguments = arguments_for(rgb, prompt)
-    steps, output = record(model_for(seed), arguments)
+    if video:
+        frames, timestamps = read_clip(clip)
+        arguments = video_arguments(frames, timestamps, prompt)
+        media = {"video": {"width": SIZE, "height": VIDEO_HEIGHT,
+                           "frames": [list(frame) for frame in frames], "timestampsMs": timestamps}}
+    else:
+        rgb = read_image(image)
+        arguments = arguments_for(rgb, prompt)
+        media = {"image": {"width": SIZE, "height": SIZE, "rgb": list(rgb)}}
+    steps, output = record(model_for(seed, video), arguments)
     top = output.logits[0, -1].softmax(dim=-1).topk(5)
     return {
         "format": "tensor-atlas-trace", "version": 1,
@@ -180,7 +274,7 @@ def export(prompt, seed=42, image=None):
             "transformersVersion": VERSION, "attentionBackend": "eager", "device": "cpu", "useCache": False,
             "weights": "seeded-random", "seed": seed, "tokenizer": "utf8-bytes", "sourceSha256": SOURCE_HASH,
         },
-        "inputs": {"source": prompt, "image": {"width": SIZE, "height": SIZE, "rgb": list(rgb)}},
+        "inputs": {"source": prompt, **media},
         "tokens": arguments["input_ids"][0].tolist(), "steps": steps, "limits": LIMITS,
         "output": {"nextTokens": [{"id": i, "p": p} for i, p in zip(top.indices.tolist(), top.values.tolist())]},
     }
@@ -188,8 +282,11 @@ def export(prompt, seed=42, image=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prompt", default="Describe the image.")
-    parser.add_argument("--image", type=Path)
+    parser.add_argument("--prompt")
+    media = parser.add_mutually_exclusive_group()
+    media.add_argument("--image", type=Path)
+    media.add_argument("--video", action="store_true", help="Use the bundled four-frame clip")
+    media.add_argument("--clip", type=Path, help="Sample four frames from an animated image")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -197,7 +294,9 @@ def main():
         parser.error("--seed must be between 0 and 4294967295")
     torch.set_num_threads(1)
     try:
-        data = export(args.prompt, args.seed, args.image)
+        video = args.video or args.clip is not None
+        prompt = args.prompt if args.prompt is not None else ("How does the dot move?" if video else "Describe the image.")
+        data = export(prompt, args.seed, args.image, video=video, clip=args.clip)
         args.output.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n",
                                encoding="utf-8")
     except (OSError, ValueError, RuntimeError) as error:

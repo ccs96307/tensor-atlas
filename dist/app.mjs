@@ -1,4 +1,4 @@
-import { rasterPatch } from './qwen3-vl.mjs';
+import { qwen3vlVideoExample, rasterPatch, timestampLabel } from './qwen3-vl.mjs';
 import { gemma3Sources } from './gemma3.mjs';
 import { kimiCacheExample, kimiSources, kimiVideoCacheExample, kimiVideoExample } from './kimi-k25.mjs';
 import { mountArchitectureIndex } from './architecture-index.mjs';
@@ -42,13 +42,14 @@ const selectedGroup = () => model.groups.find(group => group.key === selectedSte
 const isLayer = group => typeof group.index === 'number';
 const map = $('model-map');
 const isMediaToken = id => model.config.multimodal && id === model.config.mediaToken;
-const shownToken = id => isMediaToken(id) ? '⟨' + model.config.media.toUpperCase() + '⟩' : displayToken(id);
+const shownToken = id => isMediaToken(id) ? '⟨' + model.config.media.toUpperCase() + '⟩' :
+  model.config.tokenLabels?.[id] ?? displayToken(id);
 const activeAdapter = () => pytorchAdapters[model.id];
 const isPyTorch = () => Boolean(importedSnapshot && activeAdapter()?.kind === importedSnapshot.runtime.kind);
 function exampleKey() {
   const video = model.config.media === 'video';
   if (model.config.cacheReplay) return video ? kimiVideoCacheExample : kimiCacheExample;
-  return video ? kimiVideoExample : activeAdapter().example;
+  return video ? model.config.videoExample ?? kimiVideoExample : activeAdapter().example;
 }
 const isExample = () => isPyTorch() && new URL(location.href).searchParams.get('example') === exampleKey();
 
@@ -182,8 +183,10 @@ function updateRuntimeControls() {
   examples.hidden = !(captured && model.config.multimodal && activeAdapter().extraExamples);
   examples.replaceChildren();
   if (!examples.hidden) {
-    for (const [key, label] of [[activeAdapter().example, 'Image + text'], [kimiVideoExample, 'Video + text'],
-      [kimiCacheExample, 'Image KV cache'], [kimiVideoCacheExample, 'Video KV cache']]) {
+    const choices = model.id === 'qwen3_vl' ? [[activeAdapter().example, 'Image + text'], [qwen3vlVideoExample, 'Video + text']] :
+      [[activeAdapter().example, 'Image + text'], [kimiVideoExample, 'Video + text'],
+        [kimiCacheExample, 'Image KV cache'], [kimiVideoCacheExample, 'Video KV cache']];
+    for (const [key, label] of choices) {
       const link = create('a', '', label);
       link.href = '?model=' + model.id + '&example=' + key + '#explorer';
       if (key === exampleKey()) link.setAttribute('aria-current', 'true');
@@ -412,6 +415,8 @@ function drawInspector() {
   const siglip = selected.capture?.file === 'siglip';
   const packedImage = model.config.packedPatchOrder;
   const hasSpatialPatches = siglip || packedImage;
+  const qwenVideo = video && packedImage;
+  const mediaPositions = qwenVideo ? result.ids.flatMap((id, i) => isMediaToken(id) ? [i] : []) : null;
   const patchRows = (visionClassifier && ['patches', 'conv', 'patch-embed'].includes(item.id)) ||
     (hasSpatialPatches && ['patch-embed', 'vision-pos'].includes(item.id)) || (packedImage && item.id === 'pixels');
   const imageAttention = (visionClassifier || siglip || (packedImage && item.group.startsWith('v'))) && selected.layout === 'attention';
@@ -420,17 +425,22 @@ function drawInspector() {
   const scoreMatrix = selected.layout === 'attention-scores';
   const showMedia = ['pixels', 'image-grid', 'video-grid'].includes(item.id) || (video && item.id === 'vision-norm') ||
     patchRows || imageAttention;
-  const showPatch = showMedia ? drawInputMedia(panel, video, variant, visionClassifier || model.id === 'gemma3' || packedImage) : null;
-  const raster = index => packedImage ? rasterPatch(index) : index;
+  const activeFrame = qwenVideo && imageAttention ? Math.floor(variant / 4) * 2 : variant;
+  const showPatch = showMedia ? drawInputMedia(panel, video, activeFrame, visionClassifier || model.id === 'gemma3' || packedImage) : null;
+  const raster = index => packedImage ? rasterPatch(index, qwenVideo ? 8 : 16) : index;
   const spatialToken = position => hasSpatialPatches ? 'P' + (raster(position) + 1) : position ? 'P' + position : '[CLS]';
   const injection = model.deepstackLinks?.some(link => link.step === item.id);
   const visualAddend = injection && selected.label === 'Visual addend';
-  if (selected.layout === 'mrope') panel.append(create('p', 'capture-layout vit-axes', 'Rows · Time, Height, Width  /  Columns · token positions'));
+  if (selected.layout === 'mrope') {
+    if (qwenVideo) drawVideoTiming(panel, mediaPositions);
+    panel.append(create('p', 'capture-layout vit-axes', 'Rows · Time, Height, Width  /  Columns · token positions'));
+  }
   if (imageAttention) panel.append(create('p', 'capture-layout vit-axes', 'Rows · query  /  Columns · key'));
 
   if (model.config.multimodal && (item.id === model.config.media + '-mask' || item.id === 'fusion' || injection)) {
-    panel.append(create('p', 'capture-layout image-slots', 'Rows 1–' + (model.config.reservedTokens - 1) +
-      ' · ' + model.config.media + ' positions (zero-based)'));
+    const positions = qwenVideo ? mediaPositions.join(', ') : '1–' + (model.config.reservedTokens - 1);
+    panel.append(create('p', 'capture-layout image-slots', qwenVideo ? 'Video token positions · ' + positions :
+      'Rows ' + positions + ' · ' + model.config.media + ' positions (zero-based)'));
   }
   if (item.cacheAction) {
     const detail = item.cacheAction === 'read' ? 'Stored prefix · ' + prior.cacheLength + ' rows' :
@@ -505,7 +515,7 @@ function drawInspector() {
         const coordinate = state ? 'Query ' + row + ' → key ' + col : imageAttention ? 'Query ' + spatialToken(row) + ' → key ' + spatialToken(col) :
           patchRows ? 'Patch ' + (raster(row) + 1) + ' · feature ' + col :
           selected.layout === 'mrope' ? ['Time', 'Height', 'Width'][row] + ' · token ' + col :
-          visualAddend ? 'Image position ' + (row + 1) + ' · feature ' + col :
+          visualAddend ? (qwenVideo ? 'Video position ' + mediaPositions[row] : 'Image position ' + (row + 1)) + ' · feature ' + col :
           operation === 'classification' ? 'Class ' + col :
           item.cacheAction ? 'Position ' + rowPosition + ' · feature ' + col : '[' + row + ', ' + col + ']';
         const numeric = maskOnly ? (masked ? '−3.402823e38 (float32 minimum)' : '0') :
@@ -523,7 +533,8 @@ function drawInspector() {
         }
         if (prior && (item.cacheAction === 'write' || (item.cacheAction === 'reuse' && row >= prior.cacheLength) ||
             (tensor.attention && col === prior.cacheLength))) cell.classList.add('cache-new-cell');
-        if (visualAddend || ((injection || ['embed', model.config.media + '-mask', 'fusion'].includes(item.id)) &&
+        if ((qwenVideo && selected.layout === 'mrope' && isMediaToken(result.ids[col])) ||
+            visualAddend || ((injection || ['embed', model.config.media + '-mask', 'fusion'].includes(item.id)) &&
             !activeRound() && isMediaToken(result.ids[row]))) {
           cell.classList.add('image-cell');
         }
@@ -543,7 +554,10 @@ function drawInspector() {
           if (imageAttention) {
             if (hasSpatialPatches) showPatch(raster(row), raster(col));
             else showPatch(row - 1, col - 1);
-          } else if (patchRows || (item.id === 'pixels' && !visionClassifier)) showPatch(raster(row));
+          } else if (patchRows || (item.id === 'pixels' && !visionClassifier)) {
+            const frame = qwenVideo && item.id !== 'pixels' ? Math.floor(row / 8) * 2 : undefined;
+            showPatch(raster(row), undefined, frame);
+          }
         };
         cell.onclick = event => {
           cell.onfocus();
@@ -565,7 +579,12 @@ function drawInspector() {
         grid.append(cell);
       }
     }
-    view.append(grid);
+    if (qwenVideo && selected.layout === 'mrope') {
+      const scroller = create('div', 'mrope-scroll');
+      grid.style.minWidth = (shownCols * 9) + 'px';
+      scroller.append(grid);
+      view.append(scroller);
+    } else view.append(grid);
     if (!maskOnly) view.append(legend);
     view.append(sample);
   }
@@ -730,10 +749,30 @@ function drawWindowSummary(parent, mask, grid) {
   return update;
 }
 
+function drawVideoTiming(panel, mediaPositions) {
+  const times = runInputs.video.timestampsMs;
+  const mrope = result.trace.mrope.rows;
+  const group = create('div', 'timing-groups');
+  for (const [i, start] of [0, 2].entries()) {
+    const slot = mediaPositions[start];
+    const card = create('div', 'timing-group');
+    card.append(create('strong', '', 'Frames ' + (start + 1) + '–' + (start + 2)),
+      create('span', '', timestampLabel(times[start], times[start + 1]).slice(1, -1)),
+      create('code', '', 'M-RoPE T = ' + mrope[0][slot]),
+      create('small', '', 'Video positions ' + slot + '–' + mediaPositions[start + 1]));
+    group.append(card);
+  }
+  panel.append(group);
+}
+
 function drawInputMedia(panel, isVideo, activeFrame, spatial = false) {
   const { width, height, rgb, frames = [rgb] } = isVideo ? runInputs.video : runInputs.image;
   const strip = create('div', isVideo ? 'video-filmstrip' : 'image-preview');
-  if (spatial) strip.classList.add('vit-image-preview');
+  if (spatial) {
+    strip.classList.add('vit-image-preview');
+    strip.style.setProperty('--patch-row-size', String(400 / height) + '%');
+  }
+  if (isVideo) strip.style.setProperty('--frame-columns', String(frames.length));
   const detail = create('span', 'media-detail', width + ' × ' + height + ' RGB · ' + (width * height / 16) + ' patches' +
     (isVideo ? ' per frame' : ''));
   const overlays = frames.map((pixels, index) => {
@@ -760,7 +799,10 @@ function drawInputMedia(panel, isVideo, activeFrame, spatial = false) {
     frame.append(overlay);
     if (isVideo) {
       const figure = create('figure', index === activeFrame ? 'selected-frame' : '');
-      figure.append(frame, create('figcaption', '', label));
+      const timestamp = runInputs.video.timestampsMs?.[index];
+      const caption = create('figcaption', '', label);
+      if (timestamp !== undefined) caption.append(create('small', '', (timestamp / 1000).toFixed(2) + ' s'));
+      figure.append(frame, caption);
       strip.append(figure);
     } else {
       const meta = create('div');
@@ -778,8 +820,14 @@ function drawInputMedia(panel, isVideo, activeFrame, spatial = false) {
     overlay.style.top = Math.floor(patch / 4) * 4 * 100 / height + '%';
     overlay.style.height = 4 * 100 / height + '%';
   }
-  return (patch, key) => {
-    const { overlay, keyOverlay } = overlays[isVideo ? activeFrame : 0];
+  let previousFrame = activeFrame;
+  return (patch, key, frame = activeFrame) => {
+    if (isVideo && frame !== previousFrame) {
+      overlays[previousFrame].overlay.hidden = true;
+      overlays[previousFrame].keyOverlay.hidden = true;
+      previousFrame = frame;
+    }
+    const { overlay, keyOverlay } = overlays[isVideo ? frame : 0];
     showPatch(overlay, patch);
     if (key !== undefined) {
       showPatch(keyOverlay, key);

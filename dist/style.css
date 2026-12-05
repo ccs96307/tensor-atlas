@@ -356,3 +356,11 @@ dialog p{color:#c9bcd9;line-height:1.52}
 .deepstack-map .map-cross:hover{background:#254557;border-color:#86c7e2}
 .deepstack-map .map-cross-wire{color:#b4e2ef}
 .deepstack-map .map-cross-wire::before,.deepstack-map .map-cross-wire::after{background:#5f92a6}
+
+.video-filmstrip{grid-template-columns:repeat(var(--frame-columns,3),minmax(0,1fr))}
+.video-filmstrip figcaption small{display:block;color:#c7aee0;font-size:.58rem}
+.vit-patch-grid{background-size:25% var(--patch-row-size,25%)}
+.timing-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:9px}
+.timing-group{display:grid;gap:4px;padding:7px;background:#192536;border:1px solid #3e5d71;border-radius:6px;color:#cae9f5;font:.68rem var(--mono)}
+.timing-group code,.timing-group small{color:#b9a8df}
+.mrope-scroll{overflow-x:auto;padding:1px 0 4px}

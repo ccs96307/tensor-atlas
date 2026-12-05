@@ -9,6 +9,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | [Qwen2 / 2.5 text](https://ccs96307.github.io/tensor-atlas/?model=qwen2&example=qwen2-pytorch#explorer) | 20 steps | Biased Q/K/V projections, rotary embedding, grouped-query attention |
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
 | [Qwen3-VL image + text](https://ccs96307.github.io/tensor-atlas/?model=qwen3_vl&example=qwen3_vl-pytorch#explorer) | 40 steps | Conv3d patch embedding, multimodal RoPE, and DeepStack |
+| [Qwen3-VL video + text](https://ccs96307.github.io/tensor-atlas/?model=qwen3_vl&example=qwen3_vl-video-pytorch#explorer) | 40 steps | Two-frame patch groups, timestamp text, M-RoPE, and DeepStack |
 | [Gemma 3 image + text](https://ccs96307.github.io/tensor-atlas/?model=gemma3&example=gemma3-pytorch#explorer) | 60 steps | SigLIP, average-pool projector, image blocks and local/global attention |
 | [Gemma 2](https://ccs96307.github.io/tensor-atlas/?model=gemma2&example=gemma2-pytorch#explorer) | 57 steps | Alternating local and global causal masks, attention and vocabulary soft caps |
 | [Mistral](https://ccs96307.github.io/tensor-atlas/?model=mistral&example=mistral-pytorch#explorer) | 34 steps | Grouped-query attention and explicit sliding-window masks |
@@ -203,6 +204,19 @@ python -m unittest discover -s capture -p test_qwen3_vl_trace.py
 ```
 
 Load the result with **Import trace**.
+
+### Capture Qwen3-VL video and text
+
+[Replay the Qwen3-VL clip](https://ccs96307.github.io/tensor-atlas/?model=qwen3_vl&example=qwen3_vl-video-pytorch#explorer). The exporter samples four frames from an animated GIF, WebP, or APNG, resizes them to 16 × 8, and packs two frames per temporal group. The two groups have their own vision attention matrices and each supplies two video slots to the language model.
+
+The prompt includes a text label for the midpoint timestamp of each group. The timeline inspector shows those seconds and the separate integer Time coordinate actually passed to M-RoPE. The DeepStack panels link values before and after each injection to the addend captured in the vision tower.
+
+```sh
+python capture/qwen3_vl_trace.py --clip animation.gif --prompt "What moves?" --output qwen3-vl-video.json
+python capture/qwen3_vl_trace.py --video --output dist/qwen3_vl-video-pytorch-example.json
+```
+
+The same miniature architecture runs one CPU eager prefill with seeded random weights. The available prompt space depends on the timestamp labels and is bounded by a 64-token byte-encoded input. Select **Import trace** to replay the JSON.
 
 ## Add an architecture
 

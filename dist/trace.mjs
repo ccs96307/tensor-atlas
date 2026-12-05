@@ -1,4 +1,4 @@
-import { qwen3vlAdapter, validQwen3vlInputs, validateQwen3vlTrace } from './qwen3-vl.mjs';
+import { qwen3vlAdapter, qwen3vlVideoModel, qwen3vlVideoPrefix, validQwen3vlInputs, validateQwen3vlTrace } from './qwen3-vl.mjs';
 import { gemma3Adapter, validGemma3Inputs, validateGemma3Trace } from './gemma3.mjs';
 import { gemma2Adapter, validateGemma2Trace } from './gemma2.mjs';
 import { validWindowSize } from './window-attention.mjs';
@@ -243,6 +243,14 @@ export function restoreSnapshot(models, snapshot) {
     throw new Error('This trace runtime or source version is not supported.');
   }
   const inputs = snapshot.inputs;
+  const qwenVideo = model.id === 'qwen3_vl' && inputs?.video !== undefined;
+  if (model.id === 'qwen3_vl' && !validQwen3vlInputs(inputs, qwenVideo)) throw new Error('Invalid trace inputs.');
+  const videoPrefix = qwenVideo ? qwen3vlVideoPrefix(inputs.video) : null;
+  if (qwenVideo) model = { ...qwen3vlVideoModel,
+    config: { ...qwen3vlVideoModel.config, reservedTokens: videoPrefix.length } };
+
+  const validToken = model.config.maxTokenId === undefined ? isToken :
+    id => Number.isInteger(id) && id >= 0 && id <= model.config.maxTokenId;
   const encoder = new TextEncoder();
   const inputLimit = model.config.context - (model.config.reservedTokens ?? (model.config.bert ? 2 : 1));
   const imageClassifier = adapter?.imageClassifier;
@@ -250,26 +258,25 @@ export function restoreSnapshot(models, snapshot) {
     typeof inputs?.source !== 'string' || encoder.encode(inputs.source).length > inputLimit ||
     (adapter?.slidingWindow && !validWindowSize(inputs.slidingWindow)) ||
     (model.id === 'gemma3' && !validGemma3Inputs(inputs)) ||
-    (model.id === 'qwen3_vl' && !validQwen3vlInputs(inputs)) ||
     (model.id === 'kimi_k25' && !validKimiMedia(inputs, model.config.media)) ||
     (model.config.seq2seq && (typeof inputs.decoderPrefix !== 'string' || encoder.encode(inputs.decoderPrefix).length >= model.config.context))) {
     throw new Error('Invalid trace inputs.');
   }
   const validTokens = tokens => Array.isArray(tokens) && tokens.length > 0 &&
-    tokens.length <= model.config.context && tokens.every(isToken);
+    tokens.length <= model.config.context && tokens.every(validToken);
   const decoderIds = model.config.seq2seq ? [2, ...Array.from(encoder.encode(inputs.decoderPrefix), byte => byte + 3)] : null;
   if (!imageClassifier) {
     if (!validTokens(snapshot.tokens)) throw new Error('Invalid trace tokens.');
     if (upstream) {
       const sourceBytes = Array.from(encoder.encode(inputs.source), byte => byte + 3);
-      const expectedIds = model.config.bert ? [259, ...sourceBytes, 260] :
+      const expectedIds = videoPrefix ? [...videoPrefix, ...sourceBytes] : model.config.bert ? [259, ...sourceBytes, 260] :
         model.config.seq2seq ? [...sourceBytes, 1] :
           [0, ...(adapter.multimodal ? Array(model.config.reservedTokens - 1).fill(model.config.mediaToken) : []), ...sourceBytes];
       if (JSON.stringify(snapshot.tokens) !== JSON.stringify(expectedIds)) throw new Error('PyTorch input IDs do not match the recorded prompt.');
     }
   }
   const validRankings = rankings => Array.isArray(rankings) && rankings.length === (model.config.bert ? 0 : 5) &&
-    rankings.every(item => isToken(item?.id) && isProbability(item.p));
+    rankings.every(item => validToken(item?.id) && isProbability(item.p));
   if (cached) model = generationModel(model, snapshot.generation, snapshot.tokens, validRankings);
   if (!Array.isArray(snapshot.steps) || snapshot.steps.length !== model.steps.length) throw new Error('Trace steps do not match this model.');
 
@@ -293,7 +300,7 @@ export function restoreSnapshot(models, snapshot) {
     }
     if (step.attention !== undefined) {
       if (typeof step.attention?.causal !== 'boolean' || !tensor.variants ||
-          tensor.variants.length !== model.config.heads ||
+          tensor.variants.length !== (expected.contract?.attentionViews ?? model.config.heads) ||
           tensor.variants.some(view => view.rows.some(row => row.some(value => !isProbability(value))))) throw new Error('Invalid attention data.');
       tensor.attention = true;
       tensor.causal = step.attention.causal;
