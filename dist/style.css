@@ -349,3 +349,10 @@ dialog p{color:#c9bcd9;line-height:1.52}
 .window-key.window-image-peer{border-color:#83dbf5;color:#e8faff}
 .window-matrix .window-image-peer{outline:1px solid #83dbf5;outline-offset:-1px}
 .window-image-note{color:#acddeb}
+
+.deepstack-map{display:grid;width:min(100%,530px);gap:6px;padding:10px;border:1px solid #3d5664;border-radius:8px;background:#152231}
+.deepstack-map .map-heading{margin:0 0 2px;color:#b4e2ef}
+.deepstack-map .map-cross{width:100%;background:#192b38;border-color:#426a7e;color:#c8eff9}
+.deepstack-map .map-cross:hover{background:#254557;border-color:#86c7e2}
+.deepstack-map .map-cross-wire{color:#b4e2ef}
+.deepstack-map .map-cross-wire::before,.deepstack-map .map-cross-wire::after{background:#5f92a6}

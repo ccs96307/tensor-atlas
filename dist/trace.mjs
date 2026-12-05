@@ -1,3 +1,4 @@
+import { qwen3vlAdapter, validQwen3vlInputs, validateQwen3vlTrace } from './qwen3-vl.mjs';
 import { gemma3Adapter, validGemma3Inputs, validateGemma3Trace } from './gemma3.mjs';
 import { gemma2Adapter, validateGemma2Trace } from './gemma2.mjs';
 import { validWindowSize } from './window-attention.mjs';
@@ -22,6 +23,7 @@ export const pytorchAdapters = {
   mistral: mistralAdapter,
   gemma2: gemma2Adapter,
   gemma3: gemma3Adapter,
+  qwen3_vl: qwen3vlAdapter,
   vit: vitAdapter,
   kimi_k25: kimiAdapter,
   ...encoderAdapters,
@@ -248,6 +250,7 @@ export function restoreSnapshot(models, snapshot) {
     typeof inputs?.source !== 'string' || encoder.encode(inputs.source).length > inputLimit ||
     (adapter?.slidingWindow && !validWindowSize(inputs.slidingWindow)) ||
     (model.id === 'gemma3' && !validGemma3Inputs(inputs)) ||
+    (model.id === 'qwen3_vl' && !validQwen3vlInputs(inputs)) ||
     (model.id === 'kimi_k25' && !validKimiMedia(inputs, model.config.media)) ||
     (model.config.seq2seq && (typeof inputs.decoderPrefix !== 'string' || encoder.encode(inputs.decoderPrefix).length >= model.config.context))) {
     throw new Error('Invalid trace inputs.');
@@ -304,7 +307,7 @@ export function restoreSnapshot(models, snapshot) {
       tensor.routes = step.routes;
     }
     if (upstream) {
-      if (imageClassifier || adapter.slidingWindow) validatePinnedStep(expected.contract, step, tensor, snapshot.tokens.length, model.title);
+      if (imageClassifier || adapter.slidingWindow || adapter.pinnedTensors) validatePinnedStep(expected.contract, step, tensor, snapshot.tokens.length, model.title);
       else if (adapter.multimodal) validateKimiStep(expected, step, tensor, expected.queries ?? snapshot.tokens.length);
       else if (adapter.encoder) {
         const contract = encoderCaptureStep(model, expected, snapshot.tokens.length, decoderIds?.length);
@@ -333,6 +336,7 @@ export function restoreSnapshot(models, snapshot) {
   if (model.id === 'mistral') validateMistralTrace(trace, inputs.slidingWindow);
   if (model.id === 'gemma2') validateGemma2Trace(trace, inputs);
   if (model.id === 'gemma3') validateGemma3Trace(trace, inputs, snapshot.tokens);
+  if (model.id === 'qwen3_vl') validateQwen3vlTrace(trace, inputs, snapshot.tokens);
   const rankings = snapshot.output?.nextTokens;
   if (!validRankings(rankings)) throw new Error('Invalid output rankings.');
   if (cached) validateGenerationTrace(trace, snapshot.generation, rankings, snapshot.tokens.length);

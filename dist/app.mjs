@@ -1,3 +1,4 @@
+import { rasterPatch } from './qwen3-vl.mjs';
 import { gemma3Sources } from './gemma3.mjs';
 import { kimiCacheExample, kimiSources, kimiVideoCacheExample, kimiVideoExample } from './kimi-k25.mjs';
 import { mountArchitectureIndex } from './architecture-index.mjs';
@@ -259,6 +260,24 @@ function drawModelMap() {
     paths.append(path);
   }
   map.append(paths);
+  if (model.deepstackLinks) {
+    const branches = create('section', 'deepstack-map');
+    branches.append(create('h3', 'map-heading', 'DeepStack residual additions'));
+    for (const { vision, decoder, step } of model.deepstackLinks) {
+      const connector = create('button', 'map-cross');
+      connector.type = 'button';
+      connector.append(create('span', '', 'Vision block ' + vision), create('span', 'map-cross-wire', '+'),
+        create('span', '', 'After decoder ' + decoder));
+      connector.onclick = () => {
+        stop();
+        selectStepById(step);
+        setFlowView('operations');
+        $('view-ops').focus();
+      };
+      branches.append(connector);
+    }
+    map.append(branches);
+  }
   if (topology.connection) {
     const connector = create('button', 'map-cross');
     connector.type = 'button';
@@ -391,19 +410,25 @@ function drawInspector() {
   }
   const video = model.config.media === 'video';
   const siglip = selected.capture?.file === 'siglip';
+  const packedImage = model.config.packedPatchOrder;
+  const hasSpatialPatches = siglip || packedImage;
   const patchRows = (visionClassifier && ['patches', 'conv', 'patch-embed'].includes(item.id)) ||
-    (siglip && ['patch-embed', 'vision-pos'].includes(item.id));
-  const imageAttention = (visionClassifier || siglip) && selected.layout === 'attention';
+    (hasSpatialPatches && ['patch-embed', 'vision-pos'].includes(item.id)) || (packedImage && item.id === 'pixels');
+  const imageAttention = (visionClassifier || siglip || (packedImage && item.group.startsWith('v'))) && selected.layout === 'attention';
   const windowMask = tensor.windowMask;
   const maskOnly = selected.layout === 'mask';
   const scoreMatrix = selected.layout === 'attention-scores';
   const showMedia = ['pixels', 'image-grid', 'video-grid'].includes(item.id) || (video && item.id === 'vision-norm') ||
     patchRows || imageAttention;
-  const highlightPatch = showMedia ? drawInputMedia(panel, video, variant, visionClassifier || model.id === 'gemma3') : null;
-  const spatialToken = position => siglip ? 'P' + (position + 1) : position ? 'P' + position : '[CLS]';
+  const showPatch = showMedia ? drawInputMedia(panel, video, variant, visionClassifier || model.id === 'gemma3' || packedImage) : null;
+  const raster = index => packedImage ? rasterPatch(index) : index;
+  const spatialToken = position => hasSpatialPatches ? 'P' + (raster(position) + 1) : position ? 'P' + position : '[CLS]';
+  const injection = model.deepstackLinks?.some(link => link.step === item.id);
+  const visualAddend = injection && selected.label === 'Visual addend';
+  if (selected.layout === 'mrope') panel.append(create('p', 'capture-layout vit-axes', 'Rows · Time, Height, Width  /  Columns · token positions'));
   if (imageAttention) panel.append(create('p', 'capture-layout vit-axes', 'Rows · query  /  Columns · key'));
 
-  if (model.config.multimodal && (item.id === model.config.media + '-mask' || item.id === 'fusion')) {
+  if (model.config.multimodal && (item.id === model.config.media + '-mask' || item.id === 'fusion' || injection)) {
     panel.append(create('p', 'capture-layout image-slots', 'Rows 1–' + (model.config.reservedTokens - 1) +
       ' · ' + model.config.media + ' positions (zero-based)'));
   }
@@ -447,7 +472,7 @@ function drawInspector() {
   } else {
     const rows = selected.rows;
     const shownRows = (tensor.attention || windowMask || scoreMatrix || model.config.multimodal || visionClassifier) ? rows.length : Math.min(rows.length, 8);
-    const shownCols = (tensor.attention || windowMask || scoreMatrix || visionClassifier || selected.layout === 'block-ids') ? rows[0].length : Math.min(rows[0].length, 16);
+    const shownCols = (tensor.attention || windowMask || scoreMatrix || visionClassifier || selected.layout === 'block-ids' || selected.layout === 'mrope') ? rows[0].length : Math.min(rows[0].length, 16);
     const scaledAttention = tensor.attention && ((video && !tensor.causal) || imageAttention);
     const range = rows.slice(0, shownRows).flatMap(row => row.slice(0, shownCols));
     const floor = scaledAttention ? Math.min(...range) : 0;
@@ -478,7 +503,9 @@ function drawInspector() {
         const framePair = video && scaledAttention ? ' · frame ' + (Math.floor(row / 8) + 1) + ' → ' + (Math.floor(col / 8) + 1) : '';
         const rowPosition = row + (item.cacheAction === 'write' ? prior?.cacheLength ?? 0 : 0);
         const coordinate = state ? 'Query ' + row + ' → key ' + col : imageAttention ? 'Query ' + spatialToken(row) + ' → key ' + spatialToken(col) :
-          patchRows ? 'Patch ' + (row + 1) + ' · feature ' + col :
+          patchRows ? 'Patch ' + (raster(row) + 1) + ' · feature ' + col :
+          selected.layout === 'mrope' ? ['Time', 'Height', 'Width'][row] + ' · token ' + col :
+          visualAddend ? 'Image position ' + (row + 1) + ' · feature ' + col :
           operation === 'classification' ? 'Class ' + col :
           item.cacheAction ? 'Position ' + rowPosition + ' · feature ' + col : '[' + row + ', ' + col + ']';
         const numeric = maskOnly ? (masked ? '−3.402823e38 (float32 minimum)' : '0') :
@@ -496,7 +523,8 @@ function drawInspector() {
         }
         if (prior && (item.cacheAction === 'write' || (item.cacheAction === 'reuse' && row >= prior.cacheLength) ||
             (tensor.attention && col === prior.cacheLength))) cell.classList.add('cache-new-cell');
-        if (['embed', model.config.media + '-mask', 'fusion'].includes(item.id) && !activeRound() && isMediaToken(result.ids[row])) {
+        if (visualAddend || ((injection || ['embed', model.config.media + '-mask', 'fusion'].includes(item.id)) &&
+            !activeRound() && isMediaToken(result.ids[row]))) {
           cell.classList.add('image-cell');
         }
         if (video && scaledAttention) {
@@ -512,8 +540,10 @@ function drawInspector() {
         }
         cell.onfocus = cell.onpointerenter = () => {
           sample.textContent = label;
-          if (imageAttention) highlightPatch(row - Number(!siglip), col - Number(!siglip));
-          else if (patchRows || (item.id === 'pixels' && !visionClassifier)) highlightPatch(row);
+          if (imageAttention) {
+            if (hasSpatialPatches) showPatch(raster(row), raster(col));
+            else showPatch(row - 1, col - 1);
+          } else if (patchRows || (item.id === 'pixels' && !visionClassifier)) showPatch(raster(row));
         };
         cell.onclick = event => {
           cell.onfocus();

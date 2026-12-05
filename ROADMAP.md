@@ -65,6 +65,7 @@ Exit criterion. Contributors can add a verified model without editing the explor
 - [x] Add Mistral replay with captured sliding-window masks and all attention heads per layer.
 - [x] Add Gemma 2 replay with paired local and global causal layers and captured soft caps.
 - [x] Add Gemma 3 image and text replay with SigLIP, projection, fusion, and local/global multimodal attention.
+- [x] Add Qwen3-VL image and text replay with M-RoPE and DeepStack additions.
 - [ ] Add more dense decoder variants and other Qwen releases. Prioritize architectural features distinct from the existing examples.
 - [ ] Add an additional sparse architecture with distinct routing, plus a long-context variant with sliding-window or sparse attention.
 - [ ] Add encoder-only task heads and encoder–decoder variants such as BART.

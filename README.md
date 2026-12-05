@@ -8,6 +8,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | --- | --- | --- |
 | [Qwen2 / 2.5 text](https://ccs96307.github.io/tensor-atlas/?model=qwen2&example=qwen2-pytorch#explorer) | 20 steps | Biased Q/K/V projections, rotary embedding, grouped-query attention |
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
+| [Qwen3-VL image + text](https://ccs96307.github.io/tensor-atlas/?model=qwen3_vl&example=qwen3_vl-pytorch#explorer) | 40 steps | Conv3d patch embedding, multimodal RoPE, and DeepStack |
 | [Gemma 3 image + text](https://ccs96307.github.io/tensor-atlas/?model=gemma3&example=gemma3-pytorch#explorer) | 60 steps | SigLIP, average-pool projector, image blocks and local/global attention |
 | [Gemma 2](https://ccs96307.github.io/tensor-atlas/?model=gemma2&example=gemma2-pytorch#explorer) | 57 steps | Alternating local and global causal masks, attention and vocabulary soft caps |
 | [Mistral](https://ccs96307.github.io/tensor-atlas/?model=mistral&example=mistral-pytorch#explorer) | 34 steps | Grouped-query attention and explicit sliding-window masks |
@@ -188,6 +189,20 @@ python -m unittest discover -s capture -p test_gemma3_trace.py
 ```
 
 Use **Import trace** to load the generated JSON in the explorer.
+
+### Capture Qwen3-VL image and text
+
+[Replay the Qwen3-VL example](https://ccs96307.github.io/tensor-atlas/?model=qwen3_vl&example=qwen3_vl-pytorch#explorer). The replay follows sixteen packed patches through three vision blocks, merges the final features into four image placeholders, and shows the time, height, and width coordinates used by M-RoPE. The model map links each vision block to its DeepStack addition after the matching decoder block. Inspect the **Before addition**, **Visual addend**, and **After addition** tensors.
+
+Use the same Python environment as the Kimi capture. This runs one upstream `Qwen3VLForConditionalGeneration` CPU eager prefill with seeded random weights, one 16 × 16 image, and up to 35 UTF-8 prompt bytes. The miniature vision tower taps layers 1–3 and the miniature decoder has four layers.
+
+```sh
+python capture/qwen3_vl_trace.py --image photo.png --prompt "Describe the image." --output qwen3-vl-trace.json
+python capture/qwen3_vl_trace.py --output dist/qwen3_vl-pytorch-example.json
+python -m unittest discover -s capture -p test_qwen3_vl_trace.py
+```
+
+Load the result with **Import trace**.
 
 ## Add an architecture
 
