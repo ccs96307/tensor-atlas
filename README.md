@@ -52,6 +52,14 @@ The miniature browser models use deterministic random weights and a UTF-8 byte t
 
 Regenerate the index with `python3 scripts/build_hf_index.py --tag v5.25.1`. The generator reads the upstream AutoConfig and PyTorch model mappings and the release's Git tree. It neither installs the indexed version nor executes model code during indexing.
 
+## GitHub Pages, search, and analytics
+
+The Pages workflow builds a static page for each model with a bundled PyTorch trace. Each page links to the relevant replay in the explorer. The home page links to these model pages and the build includes them in [sitemap.xml](https://ccs96307.github.io/tensor-atlas/sitemap.xml).
+
+Set `GA4_MEASUREMENT_ID` and `GOOGLE_SITE_VERIFICATION` as GitHub Actions variables. Use the GA4 web stream's `G-…` ID and the `content` value of the Google Search Console HTML verification tag. The verification tag goes on the home page. After deployment, verify the URL-prefix property in Search Console and submit `sitemap.xml`. Check the GA4 Realtime report while opening a model page and its replay.
+
+Analytics activates when the measurement ID is present. The explorer sends `model_view`, `trace_open`, `trace_replay_start`, and `trace_replay_complete` events with model IDs and bundled example IDs as applicable. These events omit prompts, tensors, and uploaded trace data. Turn off GA4 enhanced measurement for site search, form interactions, and browser history page changes for this stream.
+
 ## Capture an upstream forward pass
 
 Open a bundled PyTorch trace to replay a recorded run. [BERT](https://ccs96307.github.io/tensor-atlas/?model=bert&example=bert-pytorch#explorer) · [T5](https://ccs96307.github.io/tensor-atlas/?model=t5&example=t5-pytorch#explorer) · [Mixtral](https://ccs96307.github.io/tensor-atlas/?model=mixtral&example=mixtral-pytorch#explorer) · [Llama](https://ccs96307.github.io/tensor-atlas/?model=llama&example=llama-pytorch#explorer) · [GPT-2](https://ccs96307.github.io/tensor-atlas/?model=gpt2&example=gpt2-pytorch#explorer) To record your own prompt, create a Python 3.12 environment and install the pinned dependencies. For a Linux CPU environment, use:

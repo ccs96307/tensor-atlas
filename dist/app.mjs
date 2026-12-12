@@ -31,6 +31,7 @@ function initialModel() {
   return models.find(entry => entry.id === (Object.hasOwn(alias, id) ? alias[id] : id)) ?? models[0];
 }
 let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null, renderedRound = null, windowQuery = null, windowPair = null;
+let bundledExample = null, replayStarted = false;
 const timeline = $('timeline'), tree = $('tree'), catalog = $('model-catalog');
 const prompt = $('prompt'), prefix = $('prefix'), error = $('prompt-error');
 const textEncoder = new TextEncoder();
@@ -46,6 +47,9 @@ const shownToken = id => isMediaToken(id) ? '⟨' + model.config.media.toUpperCa
   model.config.tokenLabels?.[id] ?? displayToken(id);
 const activeAdapter = () => pytorchAdapters[model.id];
 const isPyTorch = () => Boolean(importedSnapshot && activeAdapter()?.kind === importedSnapshot.runtime.kind);
+function track(event, entry, example = null) {
+  window.gtag?.('event', event, { model_type: entry.id, ...(example && { trace_example: example }) });
+}
 function exampleKey() {
   const video = model.config.media === 'video';
   if (model.config.cacheReplay) return video ? kimiVideoCacheExample : kimiCacheExample;
@@ -66,6 +70,7 @@ for (const entry of models) {
     if (model === entry) return;
     history.pushState(null, '', link.href);
     loadModel(entry);
+    track('model_view', entry);
   });
   catalog.append(link);
 }
@@ -99,6 +104,8 @@ function jumpToGroup(key) {
 
 function loadModel(entry, imported = null) {
   stop();
+  bundledExample = null;
+  replayStarted = false;
   model = entry;
   windowPair = null;
   const { config } = model;
@@ -1004,6 +1011,7 @@ function loadLocation() {
     history.replaceState(null, '', url);
   }
   loadModel(entry.captureOnly ? models[0] : entry);
+  if (!new URL(location.href).searchParams.has('example')) track('model_view', entry);
   loadPyTorchExample();
 }
 
@@ -1015,7 +1023,12 @@ async function loadPyTorchExample() {
     const response = await fetch(new URL('./' + example + '-example.json', import.meta.url));
     if (!response.ok) throw new Error('The bundled PyTorch example could not be loaded.');
     const snapshot = await response.json();
-    if (location.href === requested) showImportedTrace(snapshot, false);
+    if (location.href === requested) {
+      showImportedTrace(snapshot, false);
+      bundledExample = example;
+      track('model_view', model);
+      track('trace_open', model, bundledExample);
+    }
   } catch (error) {
     if (location.href === requested) showTraceError(error);
   }
@@ -1024,12 +1037,23 @@ async function loadPyTorchExample() {
 
 function togglePlay() {
   if (timer !== null) { stop(); return; }
-  if (current === model.steps.length - 1) select(0);
+  if (current === model.steps.length - 1) {
+    replayStarted = false;
+    select(0);
+  }
+  if (bundledExample && !replayStarted) {
+    track('trace_replay_start', model, bundledExample);
+    replayStarted = true;
+  }
   $('play').innerHTML = icon('pause');
   $('play').setAttribute('aria-label', 'Pause trace');
   timer = setInterval(() => {
     select(current + 1);
-    if (current === model.steps.length - 1) stop();
+    if (current === model.steps.length - 1) {
+      if (bundledExample) track('trace_replay_complete', model, bundledExample);
+      replayStarted = false;
+      stop();
+    }
   }, 570);
 }
 function stop() {
@@ -1066,6 +1090,7 @@ $('run-form').onsubmit = event => {
   event.preventDefault();
   stop();
   if (isPyTorch()) {
+    replayStarted = false;
     select(0);
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay();
     return;
