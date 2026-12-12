@@ -56,7 +56,7 @@ Regenerate the index with `python3 scripts/build_hf_index.py --tag v5.25.1`. The
 
 The Pages workflow builds a static page for each model with a bundled PyTorch trace. Each page links to the relevant replay in the explorer. The home page links to these model pages and the build includes them in [sitemap.xml](https://ccs96307.github.io/tensor-atlas/sitemap.xml).
 
-Set `GA4_MEASUREMENT_ID` and `GOOGLE_SITE_VERIFICATION` as GitHub Actions variables. Use the GA4 web stream's `G-…` ID and the `content` value of the Google Search Console HTML verification tag. The verification tag goes on the home page. After deployment, verify the URL-prefix property in Search Console and submit `sitemap.xml`. Check the GA4 Realtime report while opening a model page and its replay.
+The Pages workflow uses the Tensor Atlas GA4 web stream. Set the `GA4_MEASUREMENT_ID` Actions variable to use a different `G-…` ID. Set `GOOGLE_SITE_VERIFICATION` to the `content` value of the Google Search Console HTML verification tag, which goes on the home page. After deployment, verify the URL-prefix property in Search Console and submit `sitemap.xml`. Check the GA4 Realtime report while opening a model page and its replay.
 
 Analytics activates when the measurement ID is present. The explorer sends `model_view`, `trace_open`, `trace_replay_start`, and `trace_replay_complete` events with model IDs and bundled example IDs as applicable. These events omit prompts, tensors, and uploaded trace data. Turn off GA4 enhanced measurement for site search, form interactions, and browser history page changes for this stream.
 

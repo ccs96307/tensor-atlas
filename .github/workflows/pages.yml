@@ -31,7 +31,7 @@ jobs:
       - name: Prepare versioned static site
         env:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
-          GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID }}
+          GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID || 'G-1GRB8PM8GM' }}
           GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
         run: node scripts/build-pages.mjs "_site" "$GITHUB_SHA"
       - name: Upload static site
