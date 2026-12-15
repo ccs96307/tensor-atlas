@@ -1,3 +1,4 @@
+import { architectureSummary, operationMath, operationExample } from './flow-math.mjs';
 import { qwen3vlVideoExample, rasterPatch, timestampLabel } from './qwen3-vl.mjs';
 import { gemma3Sources } from './gemma3.mjs';
 import { kimiCacheExample, kimiSources, kimiVideoCacheExample, kimiVideoExample } from './kimi-k25.mjs';
@@ -32,6 +33,7 @@ function initialModel() {
 }
 let model = initialModel(), result, runInputs, importedSnapshot, current = 0, variant = 0, timer = null, renderedRound = null, windowQuery = null, windowPair = null;
 let bundledExample = null, replayStarted = false;
+let explanations, consumers;
 const timeline = $('timeline'), tree = $('tree'), catalog = $('model-catalog');
 const prompt = $('prompt'), prefix = $('prefix'), error = $('prompt-error');
 const textEncoder = new TextEncoder();
@@ -107,6 +109,18 @@ function loadModel(entry, imported = null) {
   bundledExample = null;
   replayStarted = false;
   model = entry;
+  explanations = new Map();
+  consumers = new Map();
+  for (const step of model.steps) {
+    const math = operationMath(model, step);
+    if (!math) continue;
+    explanations.set(step.id, math);
+    for (const [, source] of math.inputs) {
+      if (!source) continue;
+      if (!consumers.has(source)) consumers.set(source, []);
+      consumers.get(source).push(step);
+    }
+  }
   windowPair = null;
   const { config } = model;
   $('model-title').textContent = model.title + '.';
@@ -168,7 +182,7 @@ function loadModel(entry, imported = null) {
   const initialStep = isPyTorch() && !model.captureOnly ? 0 : defaultStep;
   const linkedVariant = params.get('tensor');
   select(linkedStep < 0 ? initialStep : linkedStep, linkedVariant);
-  setFlowView(linkedStep < 0 && (!isPyTorch() || config.multimodal || config.imageClassifier) ? 'map' : 'operations');
+  setFlowView(linkedStep < 0 && (!isPyTorch() || config.multimodal) ? 'map' : 'operations');
   paintBlueprint();
 }
 
@@ -178,6 +192,8 @@ function runForward(source, decoderPrefix) {
   $('trace-error').hidden = true;
   $('runtime-name').textContent = 'Mini ' + model.title;
   result = model.run(source, decoderPrefix);
+  renderedRound = null;
+  $('diagram').removeAttribute('data-group');
   runInputs = model.config.seq2seq ? { source, decoderPrefix } : { source };
   updateRuntimeControls();
 }
@@ -242,6 +258,13 @@ function updateFlowLabel() {
 function drawModelMap() {
   const topology = modelTopology(model, activeRound());
   map.replaceChildren();
+  const summary = architectureSummary(model);
+  if (summary) {
+    const guide = create('section', 'map-explanation');
+    guide.append(create('h3', '', 'How ' + model.title + ' works'), create('p', '', summary));
+    map.append(guide);
+  }
+  map.append(create('p', 'map-guide', 'Choose a stage to inspect how its tensors are produced and used.'));
   const paths = create('div', 'map-paths');
   paths.classList.toggle('paired', Boolean(topology.connection));
   paths.classList.toggle('multimodal-paths', Boolean(model.config.multimodal && !activeRound()));
@@ -259,7 +282,14 @@ function drawModelMap() {
       button.classList.toggle('map-memory', key === 'memory');
       const symbol = create('span', 'glyph');
       symbol.innerHTML = icon(group.icon);
-      button.append(symbol, create('span', '', group.label));
+      const body = create('span', 'map-node-body');
+      body.append(create('span', '', group.label));
+      const stageSteps = roundSteps().filter(item => item.group === key);
+      const final = stageSteps.findLast(item => !item.id.endsWith('-deepstack'));
+      if (final && result.trace[final.id]) {
+        body.append(create('small', 'map-shape', final.label + ' · ' + tensorShape(result.trace[final.id])));
+      }
+      button.append(symbol, body);
       button.onclick = () => {
         jumpToGroup(key);
         $('view-ops').focus();
@@ -276,8 +306,12 @@ function drawModelMap() {
     for (const { vision, decoder, step } of model.deepstackLinks) {
       const connector = create('button', 'map-cross');
       connector.type = 'button';
-      connector.append(create('span', '', 'Vision block ' + vision), create('span', 'map-cross-wire', '+'),
-        create('span', '', 'After decoder ' + decoder));
+      const source = create('span', 'map-node-body');
+      source.append(create('span', '', 'Vision block ' + vision));
+      const addend = result.trace['v' + vision + '-deepstack'];
+      if (addend) source.append(create('small', 'map-shape', 'Visual addend · ' + tensorShape(addend)));
+      connector.append(source, create('span', 'map-cross-wire', '+'),
+        create('span', '', 'Visual rows after decoder ' + decoder));
       connector.onclick = () => {
         stop();
         selectStepById(step);
@@ -328,59 +362,39 @@ function drawFlow() {
   if (diagram.dataset.group !== String(group.key)) {
     diagram.replaceChildren();
     diagram.dataset.group = String(group.key);
-    const before = document.createElement('p');
-    before.className = 'flow-caption';
-    const mediaLabel = model.config.media?.toUpperCase();
-    const multimodalBefore = {
-      text: activeRound() ? 'ONE GENERATED TOKEN' : 'PROMPT + ' + mediaLabel + ' PLACEHOLDERS', image: 'INPUT ' + mediaLabel, v1: 'PATCH EMBEDDINGS',
-      v2: 'CONTEXTUALIZED PATCHES', projector: 'VISION HIDDEN STATE', fusion: 'TEXT EMBEDDINGS + PROJECTED FEATURES',
-      d1: activeRound() ? 'NEW TOKEN + CACHED PREFIX' : 'FUSED SEQUENCE',
-    };
-    const imageBefore = group.key === 'image' ? 'INPUT IMAGE' : group.key === 'output' ? 'FINAL VISION SEQUENCE' : '[CLS] + PATCH TOKENS';
-    before.textContent = (model.config.imageClassifier ? imageBefore : model.config.multimodal ? multimodalBefore[group.key] : null) ?? (group.key === 'input' ? 'INPUT TEXT' : group.key === 'decoder-input' ? 'DECODER PREFIX' : group.key === 'output' ? 'FINAL HIDDEN STATE' : 'INPUT HIDDEN STATE');
-    diagram.append(before);
-    const column = document.createElement('div');
-    column.className = 'flow-group';
-    if (model.id === 'llama' && isLayer(group)) {
-      for (const branch of ['attn-branch', 'mlp-branch']) {
-        const residual = document.createElement('div');
-        residual.className = 'residual ' + branch;
-        residual.innerHTML = '<span>RESIDUAL</span>';
-        residual.setAttribute('aria-hidden', 'true');
-        column.append(residual);
-      }
-    }
+    const detail = create('section', 'operation-detail');
+    detail.setAttribute('aria-labelledby', 'operation-title');
+    diagram.append(detail);
+    const column = create('ol', 'flow-group');
+    column.setAttribute('aria-label', group.label + ' operations in replay order');
     const visible = roundSteps().filter(item => item.group === group.key);
     for (const [i, item] of visible.entries()) {
+      const row = create('li', 'operation-row');
+      const math = explanations.get(item.id);
       if (i) {
-        const connector = document.createElement('div');
-        connector.className = 'connector';
-        column.append(connector);
+        const previous = visible[i - 1];
+        const input = math?.inputs.find(([, id]) => id === previous.id);
+        const edge = create('div', 'operation-edge' + (input ? ' tensor-edge' : ''));
+        edge.append(create('span', 'connector'), create('span', '', input ?
+          input[0] + ' · ' + tensorShape(result.trace[previous.id]) : 'Next in replay'));
+        row.append(edge);
       }
-      const button = document.createElement('button');
+      const button = create('button', 'flow-node ' + item.tone);
       button.type = 'button';
-      button.className = 'flow-node ' + item.tone;
       button.dataset.step = item.id;
-      button.innerHTML = '<span class="glyph" aria-hidden="true">' + item.glyph + '</span><span>' + item.label + '</span><small>' + item.badge + '</small>';
+      const glyph = create('span', 'glyph', item.glyph);
+      glyph.setAttribute('aria-hidden', 'true');
+      const title = create('span', 'operation-node-title');
+      title.append(create('span', '', item.label),
+        create('small', '', (math?.output ?? item.badge) + ' · ' + tensorShape(result.trace[item.id])));
+      button.append(glyph, title);
       button.onclick = () => { stop(); select(model.steps.indexOf(item)); };
-      column.append(button);
+      row.append(button);
+      column.append(row);
     }
     diagram.append(column);
-    const after = document.createElement('p');
-    after.className = 'flow-caption flow-footer';
-    after.textContent = group.key === 'output' && model.config.imageClassifier ? 'CLASS PROBABILITIES' :
-      group.key === 'output' && !model.config.bert ? 'NEXT TOKEN DISTRIBUTION' : 'OUTPUT HIDDEN STATE';
-    if (visible.some(item => item.id.endsWith('-cross-attn'))) {
-      const memory = create('button', 'memory-link', 'Inspect encoder memory · K / V');
-      memory.type = 'button';
-      memory.onclick = () => {
-        jumpToGroup('memory');
-        diagram.querySelector('[data-step="memory"]').focus();
-      };
-      diagram.append(memory);
-    }
-    diagram.append(after);
   }
+  drawOperationDetail(diagram.querySelector('.operation-detail'), currentStep);
   diagram.querySelectorAll('[data-step]').forEach(button => {
     const active = button.dataset.step === currentStep.id;
     button.classList.toggle('active', active);
@@ -393,6 +407,81 @@ function drawFlow() {
     button.setAttribute('aria-pressed', String(active));
   });
 }
+function tensorShape(tensor) {
+  return '[' + tensor.dims.join(' × ') + ']';
+}
+
+function operationLink(label, id, note) {
+  const button = create('button', 'operation-source');
+  button.type = 'button';
+  button.append(create('span', '', label), create('small', '', note));
+  button.onclick = () => {
+    stop();
+    selectStepById(id);
+    const heading = $('operation-title');
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'nearest' });
+  };
+  return button;
+}
+
+function drawOperationDetail(panel, step) {
+  const tensor = result.trace[step.id];
+  const math = explanations.get(step.id);
+  const detail = create('div', 'operation-heading');
+  const title = create('h3', '', step.label);
+  title.id = 'operation-title';
+  title.tabIndex = -1;
+  if (document.activeElement === panel.querySelector('#operation-title')) title.dataset.retainFocus = 'true';
+  detail.append(create('span', 'micro', 'STEP ' + pad(current + 1) + ' / ' + pad(model.steps.length)), title);
+  panel.replaceChildren(detail, create('p', 'operation-copy', step.copy));
+
+  if (math) {
+    panel.append(create('code', 'operation-formula', math.math));
+    if (math.note) panel.append(create('p', 'operation-note', math.note));
+    const example = operationExample(model, step, result.trace);
+    if (example) {
+      const sample = create('p', 'operation-example');
+      sample.append(create('strong', '', 'From this trace'), document.createTextNode(example));
+      panel.append(sample);
+    }
+  } else {
+    panel.append(create('p', 'operation-note', 'Recorded output. Formula and input annotations pending.'));
+  }
+  if (math?.inputs.length) {
+    const inputs = create('ul', 'operation-inputs');
+    for (const [label, id] of math.inputs) {
+      const row = create('li');
+      const source = id && result.trace[id];
+      if (source) {
+        row.append(operationLink(label, id, tensorShape(source)));
+      } else {
+        row.append(create('span', 'operation-parameter', label));
+      }
+      inputs.append(row);
+    }
+    panel.append(create('h4', '', 'Inputs'), inputs);
+  }
+  const output = create('div', 'operation-output');
+  output.append(create('span', 'micro', 'OUTPUT'),
+    create('span', '', math?.output ?? step.label), create('code', '', tensorShape(tensor)));
+  if (tensor.capture?.kind === 'derived') output.append(create('span', 'micro', 'DERIVED VIEW'));
+  panel.append(output);
+  const next = consumers.get(step.id);
+  if (next?.length) {
+    const links = create('ul', 'operation-inputs');
+    for (const consumer of next) {
+      const row = create('li');
+      const group = model.groups.find(item => item.key === consumer.group);
+      const location = consumer.round ? 'Decode ' + consumer.round + ' · ' + group.label : group.label;
+      row.append(operationLink(consumer.label, consumer.id, location));
+      links.append(row);
+    }
+    panel.append(create('h4', '', 'Used by'), links);
+  }
+  if (title.dataset.retainFocus) title.focus({ preventScroll: true });
+}
+
 function create(tag, className, text) {
   const element = document.createElement(tag);
   if (className) element.className = className;

@@ -78,12 +78,13 @@
           <div class="flow-toolbar" aria-label="Data flow view">
             <button id="view-map" type="button" aria-pressed="true">Model map</button>
             <button id="view-ops" type="button" aria-pressed="false">Operations</button>
+            <a class="tensor-jump" href="#tensor-inspector">Inspect tensor ↓</a>
           </div>
+          <div class="transport"><div class="transport-buttons"><button id="prev" type="button" aria-label="Previous step" data-icon="prev"></button><button id="play" type="button" aria-label="Play trace" data-icon="play"></button><button id="next" type="button" aria-label="Next step" data-icon="next"></button></div><div class="timeline"><input type="range" id="timeline" aria-label="Forward pass step" min="0" value="0"><span id="step-label" aria-live="off"></span></div></div>
           <div class="flow-canvas model-map" id="model-map" aria-label="Whole-model data flow"></div>
           <div class="flow-canvas" id="diagram" hidden></div>
-          <div class="transport"><div class="transport-buttons"><button id="prev" type="button" aria-label="Previous step" data-icon="prev"></button><button id="play" type="button" aria-label="Play trace" data-icon="play"></button><button id="next" type="button" aria-label="Next step" data-icon="next"></button></div><div class="timeline"><input type="range" id="timeline" aria-label="Forward pass step" min="0" value="0"><span id="step-label" aria-live="off"></span></div></div>
         </section>
-        <aside class="panel inspector" aria-label="Tensor inspector">
+        <aside class="panel inspector" id="tensor-inspector" tabindex="-1" aria-label="Tensor inspector">
           <div class="panel-title"><span class="section-icon" data-icon="inspect"></span><h2>Tensor inspector</h2></div>
           <div class="inspector-actions">
             <a id="step-link" href="./" aria-label="Open a shareable link to this step">Step link</a>
