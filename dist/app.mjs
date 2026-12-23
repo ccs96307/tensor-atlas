@@ -3,6 +3,7 @@ import { qwen3vlVideoExample, rasterPatch, timestampLabel } from './qwen3-vl.mjs
 import { gemma3Sources } from './gemma3.mjs';
 import { kimiCacheExample, kimiSources, kimiVideoCacheExample, kimiVideoExample } from './kimi-k25.mjs';
 import { mountArchitectureIndex } from './architecture-index.mjs';
+import { mountGemma4Architecture } from './gemma-4-architecture.mjs';
 import { models } from './models.mjs';
 import { modelTopology } from './model-map.mjs';
 import { browserRuntime, maxTraceBytes, pytorchAdapters, restoreSnapshot, traceSnapshot } from './trace.mjs';
@@ -1195,6 +1196,7 @@ $('about-open').onclick = () => about.showModal();
 $('about-close').onclick = () => about.close();
 loadLocation();
 mountArchitectureIndex();
+mountGemma4Architecture();
 
 function paintBlueprint() {
   const canvas = $('hero-art'), ctx = canvas.getContext('2d');

@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 
 
 REPOSITORY = "huggingface/transformers"
-DEFAULT_TAG = "v5.25.1"
+DEFAULT_TAG = "v5.27.1"
 AUTO_DIR = "src/transformers/models/auto/"
 MODEL_DIR = "src/transformers/models/"
 
@@ -98,7 +98,7 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("dist/hf-architecture-index.json"))
     args = parser.parse_args()
     if not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag):
-        parser.error("Use a stable Transformers release tag such as v5.25.1.")
+        parser.error("Use a stable Transformers release tag such as v5.27.1.")
     github = f"https://api.github.com/repos/{REPOSITORY}"
     commit = json.loads(fetch(f"{github}/commits/{args.tag}"))["sha"]
     raw = f"https://raw.githubusercontent.com/{REPOSITORY}/{commit}/{AUTO_DIR}"

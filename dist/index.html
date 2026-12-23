@@ -17,6 +17,7 @@
     <a class="brand" href="./"><img src="./mark.svg" alt="" width="31" height="31">Tensor<span>Atlas</span></a>
     <nav aria-label="Main">
       <a class="nav-active" href="#explorer">Explorer</a>
+      <a href="#architecture-overview">Compare</a>
       <button id="about-open" class="plain" type="button">About</button>
     </nav>
     <a class="repo" href="https://github.com/huggingface/transformers/blob/v4.53.3/src/transformers/models/llama/modeling_llama.py" target="_blank" rel="noreferrer" aria-label="Architecture reference"><span data-icon="code"></span> Reference</a>
@@ -35,6 +36,27 @@
       <div class="catalog-heading"><h2 id="catalog-title">Transformer families</h2><span>CHOOSE AN ARCHITECTURE</span></div>
       <div id="model-catalog" class="model-catalog"></div>
     </section>
+    <details id="architecture-overview" class="architecture-index gemma-overview">
+      <summary><span><strong>Gemma 4 architecture comparison</strong><small>Explore PLE, attention, KV sharing and feed-forward layers</small></span></summary>
+      <div class="gemma-overview-body">
+        <p>Compare five Gemma 4 checkpoints and pick a decoder layer to trace its inputs. This overview uses checkpoint configurations and modeling source.</p>
+        <ul class="gemma-legend" aria-label="Layer map legend">
+          <li><i class="local"></i> Local</li><li><i class="global"></i> Global</li>
+          <li><i class="reuse"></i> Reuses KV</li><li><i class="kv-source"></i> Selected KV source</li>
+        </ul>
+        <div class="gemma-pair">
+          <div class="gemma-comparison">
+            <label class="gemma-picker">First checkpoint <select class="gemma-variant-select"></select></label>
+            <div class="gemma-variant"></div>
+          </div>
+          <div class="gemma-comparison">
+            <label class="gemma-picker">Second checkpoint <select class="gemma-variant-select"></select></label>
+            <div class="gemma-variant"></div>
+          </div>
+        </div>
+        <a class="gemma-source" href="https://github.com/huggingface/transformers/tree/v5.27.1/src/transformers/models/gemma4">Transformers modeling source</a>
+      </div>
+    </details>
     <details class="architecture-index" id="architecture-index">
       <summary><span><strong>Hugging Face architecture index</strong><small id="architecture-counter">Browse the release catalog and see what runs in Tensor Atlas</small></span></summary>
       <div class="architecture-index-body">

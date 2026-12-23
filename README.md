@@ -48,9 +48,11 @@ The miniature browser models use deterministic random weights and a UTF-8 byte t
 
 ## Hugging Face architecture index
 
-[Browse the architecture index](https://ccs96307.github.io/tensor-atlas/#architecture-index). The index tracks the 831 `model_type` entries registered by Transformers v5.25.1, including aliases and component configurations, and links to the pinned upstream source. Search by model type, config, class, or task. Entries show whether Tensor Atlas supports a PyTorch trace, a browser demo, or source browsing. The 2017 Transformer baseline is hosted separately in the explorer.
+[Compare Gemma 4 checkpoints](https://ccs96307.github.io/tensor-atlas/#architecture-overview) to inspect attention types, cross-layer KV sources, PLE inputs, and FFN differences using the public checkpoint configurations.
 
-Regenerate the index with `python3 scripts/build_hf_index.py --tag v5.25.1`. The generator reads the upstream AutoConfig and PyTorch model mappings and the release's Git tree. It neither installs the indexed version nor executes model code during indexing.
+[Browse the architecture index](https://ccs96307.github.io/tensor-atlas/#architecture-index). The index tracks the 849 `model_type` entries registered by Transformers v5.27.1, including aliases and component configurations, and links to the pinned upstream source. Search by model type, config, class, or task. Entries show whether Tensor Atlas supports a PyTorch trace, a browser demo, or source browsing. The 2017 Transformer baseline is hosted separately in the explorer.
+
+Regenerate the index with `python3 scripts/build_hf_index.py --tag v5.27.1`. The generator reads the upstream AutoConfig and PyTorch model mappings and the release's Git tree. It neither installs the indexed version nor executes model code during indexing.
 
 ## GitHub Pages, search, and analytics
 

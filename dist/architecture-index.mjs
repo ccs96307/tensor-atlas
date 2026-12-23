@@ -1,8 +1,11 @@
 import { kimiCacheExample, kimiVideoExample } from './kimi-k25.mjs';
 import { models } from './models.mjs';
 import { pytorchAdapters } from './trace.mjs';
+import { gemma4Variants } from './gemma-4-architecture.mjs';
 
 const browserModels = new Set(models.filter(model => model.run).map(model => model.id));
+const modelTitles = new Map(models.map(model => [model.id, model.title]));
+const gemma4Names = gemma4Variants.map(variant => 'Gemma 4 ' + variant.name);
 const supplemental = {
   id: 'kimi_k2', config: 'DeepseekV3Config · Moonshot Kimi K2', classes: ['DeepseekV3ForCausalLM'],
   tasks: ['causal lm'], checkpointSource: 'https://huggingface.co/moonshotai/Kimi-K2-Instruct/blob/main/config.json',
@@ -26,15 +29,18 @@ export function taskFamilies(entry) {
 
 export function filterIndex(entries, { query = '', status = 'all', family = 'all' } = {}) {
   const normalized = query.toLowerCase().trim();
-  const terms = (normalized === 'clm' ? 'causal lm' : normalized).split(/\s+/).filter(Boolean);
+  const terms = (normalized === 'clm' ? 'causal lm' : normalized).split(/\s+/).map(squash).filter(Boolean);
   return entries.filter(entry => {
     if (status !== 'all' && coverage(entry.id) !== status) return false;
     if (family !== 'all' && !taskFamilies(entry).includes(family)) return false;
     if (!terms.length) return true;
-    const text = [entry.id, entry.config, ...entry.classes, ...entry.tasks].join(' ').toLowerCase();
-    return terms.every(term => text.includes(term));
+    const names = entry.id === 'gemma4' ? gemma4Names : [modelTitles.get(entry.id)];
+    const fields = [entry.id, entry.config, ...entry.classes, ...entry.tasks, ...names].filter(Boolean).map(squash);
+    return terms.every(term => fields.some(field => field.includes(term)));
   });
 }
+
+const squash = text => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 const labels = { pytorch: 'PyTorch trace', browser: 'Browser demo', index: 'Catalog only' };
 const pageSize = 24;
@@ -106,6 +112,7 @@ export function mountArchitectureIndex() {
         link('Replay video trace', '?model=kimi_k25&example=' + kimiVideoExample + '#explorer'),
         link('Replay KV cache', '?model=kimi_k25&example=' + kimiCacheExample + '#explorer'),
       );
+      if (entry.id === 'gemma4') actions.append(link('Compare checkpoints', '#architecture-overview'));
       row.append(identity, detail, actions);
       return row;
     }));
