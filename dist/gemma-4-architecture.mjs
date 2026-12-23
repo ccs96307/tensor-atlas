@@ -169,6 +169,49 @@ function layerDetails(variant, layer) {
   return [title, summary, kv, ffn];
 }
 
+function embeddingNode(title, expression, description) {
+  const node = element('div', 'gemma-embedding-node');
+  node.append(element('strong', '', title), element('code', '', expression));
+  if (description) node.append(element('p', '', description));
+  return node;
+}
+
+function embeddingPath(variant) {
+  const path = element('section', 'gemma-embedding');
+  const layers = variant.layerPattern.length;
+  const width = format(variant.hidden);
+  path.append(element('h4', '', 'Embedding paths · text input'),
+    element('div', 'gemma-embedding-input', 'Token IDs · [B, T]'));
+
+  const lanes = element('div', 'gemma-embedding-lanes' + (variant.ple ? ' has-ple' : ''));
+  const main = element('div', 'gemma-embedding-lane gemma-embedding-main');
+  main.append(embeddingNode('Token Embedding Layer', 'embed_tokens → x₀ [B, T, ' + width + ']',
+    'One lookup at model entry. x₀ starts the decoder’s hidden stream.'));
+  lanes.append(main);
+  if (variant.ple) {
+    const auxiliary = element('div', 'gemma-embedding-lane gemma-embedding-aux');
+    auxiliary.append(embeddingNode('Per-Layer Embeddings (PLE)', 'embed_tokens_per_layer → [B, T, ' + layers + ', ' + variant.ple + ']',
+      'A separate token-ID lookup, combined with the projected x₀ and scaled by 1/√2.'));
+    lanes.append(auxiliary);
+  }
+  path.append(lanes);
+  if (variant.ple) path.append(element('div', 'gemma-embedding-transfer', 'Main x₀ → PLE projection + RMSNorm'));
+
+  const decoder = element('div', 'gemma-embedding-decoder');
+  decoder.append(element('h5', '', 'Decoder stack · ' + layers + ' blocks'));
+  const inputs = element('div', 'gemma-embedding-ports' + (variant.ple ? ' has-ple' : ''));
+  inputs.append(embeddingNode('Main stream → block entry', 'First block: x₀ · later blocks: hₗ₋₁',
+    'Runs through attention and the feed-forward network.'));
+  if (variant.ple) {
+    inputs.append(embeddingNode('PLE → after the FFN', 'Slice pₗ [B, T, ' + variant.ple + '] → gate → Δhₗ',
+      'Each block takes its own slice, gates it with the current hidden state, then projects back to ' + width + ' dimensions and adds it to the residual.'));
+  }
+  decoder.append(inputs);
+  const exit = element('p', 'gemma-embedding-exit', 'Final RMSNorm → LM Head → vocabulary logits');
+  path.append(decoder, exit);
+  return path;
+}
+
 function dataPath(variant, layer) {
   const path = element('div', 'gemma-path');
   const stream = element('div', 'gemma-track');
@@ -243,7 +286,7 @@ function renderVariant(container, variant) {
   }
   select.value = String(layers.find(layer => layer.source)?.number ?? 1);
   select.addEventListener('change', renderLayer);
-  container.replaceChildren(facts, picker, strip, detail, flow, link('Checkpoint config', variant.checkpoint));
+  container.replaceChildren(embeddingPath(variant), facts, picker, strip, detail, flow, link('Checkpoint config', variant.checkpoint));
   renderLayer();
 }
 
