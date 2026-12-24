@@ -286,7 +286,9 @@ function renderVariant(container, variant) {
   }
   select.value = String(layers.find(layer => layer.source)?.number ?? 1);
   select.addEventListener('change', renderLayer);
-  container.replaceChildren(embeddingPath(variant), facts, picker, strip, detail, flow, link('Checkpoint config', variant.checkpoint));
+  const inspection = element('div', 'gemma-inspection');
+  inspection.append(picker, strip, detail, flow, link('Checkpoint config', variant.checkpoint));
+  container.replaceChildren(embeddingPath(variant), facts, inspection);
   renderLayer();
 }
 

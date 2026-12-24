@@ -443,7 +443,14 @@ dialog p{color:#c9bcd9;line-height:1.52}
 .gemma-merge::before{content:'↓';display:block;color:#d5baff;margin-bottom:4px}
 .gemma-merge code{display:block;margin-top:5px;color:#e7d4ff;overflow-wrap:anywhere;font-size:.73rem;line-height:1.45}
 .gemma-merge p{margin:6px 0 0;color:#cfc1df;font-size:.72rem;line-height:1.45}
-.gemma-variant>a,.gemma-source{font-size:.78rem;text-decoration:underline;text-underline-offset:3px}
+.gemma-inspection>a,.gemma-source{font-size:.78rem;text-decoration:underline;text-underline-offset:3px}
+@supports (grid-template-rows: subgrid){
+  @media(min-width:581px){
+    .gemma-pair{row-gap:0}
+    .gemma-comparison{display:grid;grid-row:span 4;grid-template-rows:subgrid}
+    .gemma-variant{display:contents}
+  }
+}
 @media(max-width:580px){
   .top-inner:has(nav){height:auto;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"brand reference" "nav nav";row-gap:4px;padding-block:9px 0}
   .top-inner:has(nav) .brand{grid-area:brand}
