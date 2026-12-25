@@ -1,3 +1,4 @@
+import { gemmaExample } from './gemma4-view.mjs';
 // Dependencies refer to trace step IDs. An absent ID is a parameter or an
 // intermediate value that has no standalone trace step.
 const equation = (math, output, inputs = [], note = '') => ({ math, output, inputs, note });
@@ -172,6 +173,7 @@ function kimiCache(step) {
 }
 
 export function operationMath(model, step) {
+  if (step.formula) return step.formula;
   const group = model.groups.find(item => item.key === step.group);
   const specific = model.id === 'vit' ? vit(step, group) : model.id === 'llama' ? llama(step, group, model) :
     model.id === 'qwen3_vl' ? qwenVl(step, group, model) : model.config.cacheReplay ? kimiCache(step) : null;
@@ -198,6 +200,7 @@ export function operationMath(model, step) {
 }
 
 export function operationExample(model, step, trace) {
+  if (model.id === 'gemma4') return gemmaExample(step, trace);
   if (model.id === 'qwen3_vl' && step.id.endsWith('-inject')) {
     const mask = model.config.media === 'video' ? 'video-mask' : 'image-mask';
     const position = trace[mask].rows.findIndex(row => row[0]);

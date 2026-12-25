@@ -1,3 +1,4 @@
+import { gemma4Adapter, validateGemma4Trace } from './gemma4.mjs';
 import { qwen3vlAdapter, qwen3vlVideoModel, qwen3vlVideoPrefix, validQwen3vlInputs, validateQwen3vlTrace } from './qwen3-vl.mjs';
 import { gemma3Adapter, validGemma3Inputs, validateGemma3Trace } from './gemma3.mjs';
 import { gemma2Adapter, validateGemma2Trace } from './gemma2.mjs';
@@ -23,6 +24,7 @@ export const pytorchAdapters = {
   mistral: mistralAdapter,
   gemma2: gemma2Adapter,
   gemma3: gemma3Adapter,
+  gemma4: gemma4Adapter,
   qwen3_vl: qwen3vlAdapter,
   vit: vitAdapter,
   kimi_k25: kimiAdapter,
@@ -97,11 +99,11 @@ const isCount = (value, max) => Number.isInteger(value) && value > 0 && value <=
 const isToken = id => Number.isInteger(id) && id >= 0 && id <= 260;
 const isProbability = value => Number.isFinite(value) && value >= 0 && value <= 1;
 
-function readView(view, boolean = false, preview = limits) {
+function readView(view, boolean = false, preview = limits, maxAxis = 32768) {
   if (!Array.isArray(view?.shape) || view.shape.length === 0 || view.shape.length > 5 ||
-      !view.shape.every(axis => isCount(axis, 32768)) ||
+      !view.shape.every(axis => isCount(axis, maxAxis)) ||
       !Array.isArray(view.storedView) || view.storedView.length !== 2 ||
-      !view.storedView.every(axis => isCount(axis, 32768))) throw new Error('Invalid tensor dimensions.');
+      !view.storedView.every(axis => isCount(axis, maxAxis))) throw new Error('Invalid tensor dimensions.');
   const [rows, columns] = view.storedView;
   if (!Array.isArray(view.values) || view.values.length !== Math.min(rows, preview.rows) ||
       !view.values.every(row => Array.isArray(row) && row.length === Math.min(columns, preview.columns) && row.every(boolean ? value => typeof value === 'boolean' : Number.isFinite))) {
@@ -227,8 +229,10 @@ function validPyTorchRuntime(runtime, adapter, cached) {
     (!adapter.visionSourceHash || runtime.visionSourceSha256 === adapter.visionSourceHash) &&
     runtime.attentionBackend === 'eager' && runtime.device === 'cpu' && runtime.useCache === cached &&
     (!cached || (adapter.cacheSourceHash && runtime.cacheSourceSha256 === adapter.cacheSourceHash)) &&
-    runtime.weights === 'seeded-random' && runtime.tokenizer === (adapter.imageClassifier ? null : 'utf8-bytes') &&
-    Number.isInteger(runtime.seed) && runtime.seed >= 0 && runtime.seed <= 2 ** 32 - 1;
+    (adapter.pretrained ? runtime.weights === 'pretrained' && runtime.tokenizer === 'gemma4' &&
+      runtime.checkpoint === 'google/gemma-4-E2B-it' && runtime.revision === adapter.revision &&
+      runtime.checkpointSha256 === adapter.checkpointHash : runtime.weights === 'seeded-random' && runtime.tokenizer === (adapter.imageClassifier ? null : 'utf8-bytes') &&
+    Number.isInteger(runtime.seed) && runtime.seed >= 0 && runtime.seed <= 2 ** 32 - 1);
 }
 
 export function restoreSnapshot(models, snapshot) {
@@ -267,7 +271,7 @@ export function restoreSnapshot(models, snapshot) {
   const decoderIds = model.config.seq2seq ? [2, ...Array.from(encoder.encode(inputs.decoderPrefix), byte => byte + 3)] : null;
   if (!imageClassifier) {
     if (!validTokens(snapshot.tokens)) throw new Error('Invalid trace tokens.');
-    if (upstream) {
+    if (upstream && !adapter.pretrained) {
       const sourceBytes = Array.from(encoder.encode(inputs.source), byte => byte + 3);
       const expectedIds = videoPrefix ? [...videoPrefix, ...sourceBytes] : model.config.bert ? [259, ...sourceBytes, 260] :
         model.config.seq2seq ? [...sourceBytes, 1] :
@@ -284,7 +288,7 @@ export function restoreSnapshot(models, snapshot) {
   for (const [index, step] of snapshot.steps.entries()) {
     const expected = model.steps[index];
     if (step?.id !== expected.id || step.group !== expected.group) throw new Error('Trace steps are missing or out of order.');
-    const tensor = readView(step, adapter?.multimodal && expected.contract.dtype === 'bool', expected.contract?.preview);
+    const tensor = readView(step, adapter?.multimodal && expected.contract.dtype === 'bool', expected.contract?.preview, model.id === 'gemma4' && step.id === 'head' ? 262144 : 32768);
     if (step.variants !== undefined) {
       if (!Array.isArray(step.variants) || !isCount(step.variants.length, 8)) throw new Error('Invalid tensor variants.');
       const labels = new Set();
@@ -341,6 +345,7 @@ export function restoreSnapshot(models, snapshot) {
     return { model, inputs, trace, ids: [], top: classes.map(({ id, p }) => ({ id, p, label: 'Class ' + id })) };
   }
   if (model.id === 'mistral') validateMistralTrace(trace, inputs.slidingWindow);
+  if (model.id === 'gemma4') validateGemma4Trace(trace, inputs, snapshot.tokens);
   if (model.id === 'gemma2') validateGemma2Trace(trace, inputs);
   if (model.id === 'gemma3') validateGemma3Trace(trace, inputs, snapshot.tokens);
   if (model.id === 'qwen3_vl') validateQwen3vlTrace(trace, inputs, snapshot.tokens);

@@ -10,6 +10,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | [Qwen3](https://ccs96307.github.io/tensor-atlas/?model=qwen3&example=qwen3-pytorch#explorer) | 20 steps | Q/K RMSNorm, rotary embedding, and grouped-query attention |
 | [Qwen3-VL image + text](https://ccs96307.github.io/tensor-atlas/?model=qwen3_vl&example=qwen3_vl-pytorch#explorer) | 40 steps | Conv3d patch embedding, multimodal RoPE, and DeepStack |
 | [Qwen3-VL video + text](https://ccs96307.github.io/tensor-atlas/?model=qwen3_vl&example=qwen3_vl-video-pytorch#explorer) | 40 steps | Two-frame patch groups, timestamp text, M-RoPE, and DeepStack |
+| [Gemma 4 E2B IT](https://ccs96307.github.io/tensor-atlas/?model=gemma4&example=gemma4-pytorch#explorer) | 635 steps | Pretrained text decoder · 35 layers, token / PLE tables, gated residual injection, shared KV |
 | [Gemma 3 image + text](https://ccs96307.github.io/tensor-atlas/?model=gemma3&example=gemma3-pytorch#explorer) | 60 steps | SigLIP, average-pool projector, image blocks and local/global attention |
 | [Gemma 2](https://ccs96307.github.io/tensor-atlas/?model=gemma2&example=gemma2-pytorch#explorer) | 57 steps | Alternating local and global causal masks, attention and vocabulary soft caps |
 | [Mistral](https://ccs96307.github.io/tensor-atlas/?model=mistral&example=mistral-pytorch#explorer) | 34 steps | Grouped-query attention and explicit sliding-window masks |
@@ -19,7 +20,7 @@ Tensor Atlas lets you inspect a Transformer forward pass in your browser. Start 
 | [Kimi K2 text](https://ccs96307.github.io/tensor-atlas/?model=kimi_k2&example=kimi_k2-pytorch#explorer) | 22 steps | Compressed KV, multi-head latent attention, routed and shared experts |
 | [GLM-4](https://ccs96307.github.io/tensor-atlas/?model=glm&example=glm-pytorch#explorer) | 20 steps | Partial rotary embedding and grouped-query attention |
 
-These traces use recorded upstream PyTorch executions on miniature random-weight configurations. Kimi K2 covers its text decoder using Transformers' DeepSeek-V3 implementation. The CLM filter selects the upstream causal language modeling task.
+Except for Gemma 4 E2B IT, these examples use recorded upstream PyTorch executions on miniature random-weight configurations. Kimi K2 covers its text decoder using Transformers' DeepSeek-V3 implementation. The CLM filter selects the upstream causal language modeling task.
 
 | Architecture | Family | What to inspect |
 | --- | --- | --- |
@@ -238,3 +239,25 @@ The same miniature architecture runs one CPU eager prefill with seeded random we
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+
+## Gemma 4 E2B IT · pretrained text replay
+
+[Token embedding](https://ccs96307.github.io/tensor-atlas/?model=gemma4&example=gemma4-pytorch&step=embed#explorer) · [Layer 16 PLE](https://ccs96307.github.io/tensor-atlas/?model=gemma4&example=gemma4-pytorch&step=d16-ple#explorer) · [Residual merge](https://ccs96307.github.io/tensor-atlas/?model=gemma4&example=gemma4-pytorch&step=d16-sum#explorer) · [Local KV](https://ccs96307.github.io/tensor-atlas/?model=gemma4&example=gemma4-pytorch&step=d16-k#explorer) · [Global KV](https://ccs96307.github.io/tensor-atlas/?model=gemma4&example=gemma4-pytorch&step=d20-v#explorer)
+
+This example uses the published [Google checkpoint](https://huggingface.co/google/gemma-4-E2B-it/tree/4adf15748de9e1a0097b6274cee9c15836c41c37) and its tokenizer, not a miniature model. It runs a single text prompt (BOS, no chat template) through Hugging Face Gemma4ForConditionalGeneration on CPU, FP32 eager attention. No image/audio towers are executed. The browser replays previews, not the weights. Layers use one-based numbers; source slices use zero-based indices.
+
+The trace groups the once-prepared embedding slices by destination layer for teaching, not wall-clock timing. Each slice is observed again at the decoder. Per step, JSON contains original dimensions and at most 12 token rows × 16 columns (head dimensions flattened for Q/K/V). All eight attention matrices are retained. The output ranking uses the full last-token vocabulary. The exporter checks shared Python object identity for K **and** V and compares the instrumented logits bit-for-bit with a separate uninstrumented forward. It records the residual before in-place scaling. This is cross-layer reuse with use_cache=False, not autoregressive cache replay.
+
+Reproduce from the repository root with Python 3.12, enough RAM for FP32 weights and ~10 GB of local checkpoint storage. Accept the upstream license and authenticate with Hugging Face if required. The script verifies the exact model source, config, tokenizer and weight digests. The JSON includes your prompt and token labels.
+
+```sh
+python3.12 -m venv .venv-e2b
+. .venv-e2b/bin/activate
+python -m pip install -r capture/requirements-gemma4.txt
+hf download google/gemma-4-E2B-it --revision 4adf15748de9e1a0097b6274cee9c15836c41c37 --include config.json tokenizer.json tokenizer_config.json model.safetensors --local-dir ../e2b-checkpoint
+python capture/gemma4_e2b_trace.py --checkpoint ../e2b-checkpoint --prompt "Edge AI" --output /tmp/e2b.json
+node --test test/gemma4.test.mjs
+```
+
+Use **Import trace** for the new file. The test above validates the bundled fixture. To regenerate it, omit the output argument. The exporter rejects prompts over 12 tokens including BOS or 255 bytes. Matching metadata and sampled arithmetic are integrity checks, not cryptographic proof of an imported file’s origin.

@@ -1,3 +1,4 @@
+import { gemmaTree, gemmaDiagram } from './gemma4-view.mjs';
 import { architectureSummary, operationMath, operationExample } from './flow-math.mjs';
 import { qwen3vlVideoExample, rasterPatch, timestampLabel } from './qwen3-vl.mjs';
 import { gemma3Sources } from './gemma3.mjs';
@@ -46,7 +47,7 @@ const selectedGroup = () => model.groups.find(group => group.key === selectedSte
 const isLayer = group => typeof group.index === 'number';
 const map = $('model-map');
 const isMediaToken = id => model.config.multimodal && id === model.config.mediaToken;
-const shownToken = id => isMediaToken(id) ? '⟨' + model.config.media.toUpperCase() + '⟩' :
+const shownToken = id => model.id === 'gemma4' ? (runInputs.tokenLabels[result.ids.indexOf(id)] ?? '#' + id) : isMediaToken(id) ? '⟨' + model.config.media.toUpperCase() + '⟩' :
   model.config.tokenLabels?.[id] ?? displayToken(id);
 const activeAdapter = () => pytorchAdapters[model.id];
 const isPyTorch = () => Boolean(importedSnapshot && activeAdapter()?.kind === importedSnapshot.runtime.kind);
@@ -81,6 +82,8 @@ addEventListener('popstate', loadLocation);
 
 function drawTree() {
   tree.replaceChildren();
+  tree.classList.toggle('e2-tree', model.id === 'gemma4');
+  if (model.id === 'gemma4') return gemmaTree(tree, jumpToGroup);
   for (const group of visibleGroups()) {
     if (group.section) tree.append(create('div', 'tree-label', group.section));
     const button = create('button');
@@ -97,7 +100,8 @@ function drawTree() {
 function jumpToGroup(key) {
   stop();
   const steps = roundSteps().filter(item => item.group === key);
-  const target = result.rounds ? steps.find(item => item.cacheAction === (activeRound() ? 'read' : 'write')) :
+  const target = model.id === 'gemma4' ? steps.find(item => item.id === key + '-' + selectedStep().id.split('-')[1]) ??
+    steps.find(item => item.id.endsWith('-ple')) : result.rounds ? steps.find(item => item.cacheAction === (activeRound() ? 'read' : 'write')) :
     model.config.slidingWindow ? steps.find(item => result.trace[item.id].layout === 'mask') :
       model.config.imageClassifier ? steps.find(item => result.trace[item.id].attention || item.id === 'classification') :
       steps.find(item => item.tone === 'attention');
@@ -220,15 +224,15 @@ function updateRuntimeControls() {
   prompt.readOnly = captured;
   prefix.readOnly = captured;
   $('run-label').textContent = captured ? 'Replay PyTorch trace' : 'Run forward pass';
-  $('runtime-detail').textContent = captured ? 'PyTorch · Recorded · Random weights' : 'Browser runtime · Random weights';
+  $('runtime-detail').textContent = model.id === 'gemma4' ? 'PyTorch · Pretrained E2B IT' : captured ? 'PyTorch · Recorded · Random weights' : 'Browser runtime · Random weights';
   if (captured) {
     const runtime = importedSnapshot.runtime;
     $('capture-details').textContent = [
       'Transformers ' + runtime.transformersVersion,
       'PyTorch ' + runtime.torchVersion,
       'CPU · eager attention',
-      'random weights (seed ' + runtime.seed + ')',
-      model.config.imageClassifier ? 'RGB image' : 'UTF-8 bytes',
+      runtime.weights === 'pretrained' ? runtime.checkpoint : 'random weights (seed ' + runtime.seed + ')',
+      runtime.weights === 'pretrained' ? 'Gemma tokenizer · FP32 · text only' : model.config.imageClassifier ? 'RGB image' : 'UTF-8 bytes',
       ...(result.rounds ? ['DynamicCache · greedy decode'] : []),
     ].join(' · ');
   }
@@ -257,6 +261,7 @@ function updateFlowLabel() {
 }
 
 function drawModelMap() {
+  if (model.id === 'gemma4') return map.replaceChildren(gemmaDiagram(selectedStep(), inspectGemma, result.trace));
   const topology = modelTopology(model, activeRound());
   map.replaceChildren();
   const summary = architectureSummary(model);
@@ -354,12 +359,35 @@ $('view-map').onclick = () => setFlowView('map');
 $('view-ops').onclick = () => setFlowView('operations');
 
 
+function inspectGemma(id) {
+  stop();
+  selectStepById(id);
+  setFlowView('operations');
+}
+
 function drawFlow() {
   const currentStep = selectedStep();
   const group = selectedGroup();
   const diagram = $('diagram');
   const retain = document.activeElement?.dataset?.step;
   updateFlowLabel();
+  if (model.id === 'gemma4') {
+    diagram.removeAttribute('data-group');
+    const path = gemmaDiagram(currentStep, inspectGemma, result.trace);
+    const detail = create('section', 'operation-detail');
+    diagram.replaceChildren(path, detail);
+    drawOperationDetail(detail, currentStep);
+    map.replaceChildren(gemmaDiagram(currentStep, inspectGemma, result.trace));
+    tree.querySelectorAll('[data-group]').forEach(b => {
+      const active = b.dataset.group === group.key;
+      b.classList.toggle('e2-origin', currentStep.formula.inputs.some(([,id]) =>
+        id && id.split('-')[0] === b.dataset.group && /-(k|v)$/.test(id) && !active));
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+    if (retain) diagram.querySelector('[data-step="' + retain + '"]')?.focus({preventScroll: true});
+    return;
+  }
   if (diagram.dataset.group !== String(group.key)) {
     diagram.replaceChildren();
     diagram.dataset.group = String(group.key);
@@ -463,15 +491,28 @@ function drawOperationDetail(panel, step) {
     }
     panel.append(create('h4', '', 'Inputs'), inputs);
   }
+  if (model.id === 'gemma4' && /^d(14|15)-[kv]$/.test(step.id)) {
+    const source = step.id.split('-')[0];
+    const readers = consumers.get(step.id).filter(s => !s.id.startsWith(source + '-'));
+    const nav = create('div', 'e2-readers');
+    nav.append(create('span', 'micro', 'SHARED WITH ' + readers.length + ' LAYERS'));
+    for (const reader of readers) {
+      const b = create('button', '', 'L' + reader.group.slice(1));
+      b.type = 'button';
+      b.onclick = () => inspectGemma(reader.id);
+      nav.append(b);
+    }
+    panel.append(nav);
+  }
   const output = create('div', 'operation-output');
   output.append(create('span', 'micro', 'OUTPUT'),
     create('span', '', math?.output ?? step.label), create('code', '', tensorShape(tensor)));
   if (tensor.capture?.kind === 'derived') output.append(create('span', 'micro', 'DERIVED VIEW'));
   panel.append(output);
   const next = consumers.get(step.id);
-  if (next?.length) {
+  if (next?.length && !(model.id === 'gemma4' && /^d(14|15)-[kv]$/.test(step.id))) {
     const links = create('ul', 'operation-inputs');
-    for (const consumer of next) {
+    for (const consumer of (model.id === 'gemma4' ? next.slice(0, 4) : next)) {
       const row = create('li');
       const group = model.groups.find(item => item.key === consumer.group);
       const location = consumer.round ? 'Decode ' + consumer.round + ' · ' + group.label : group.label;
@@ -479,6 +520,12 @@ function drawOperationDetail(panel, step) {
       links.append(row);
     }
     panel.append(create('h4', '', 'Used by'), links);
+    if (model.id === 'gemma4' && next.length > 4) {
+      const more = create('details');
+      more.append(create('summary', '', 'Show ' + (next.length - 4) + ' more consumers'));
+      for (const item of next.slice(4)) more.append(operationLink(item.label, item.id, item.group));
+      panel.append(more);
+    }
   }
   if (title.dataset.retainFocus) title.focus({ preventScroll: true });
 }
@@ -505,7 +552,8 @@ function drawInspector() {
   panel.append(shape);
   const visionClassifier = model.config.imageClassifier;
   if (isPyTorch()) {
-    const layout = selected.layout === 'heads' ? ' · Display rows are tokens, with heads flattened into columns.' : '';
+    const layout = model.id === 'gemma4' && selected.layout === 'heads' ?
+      ' · Token rows × channels. Preview: head 1, channels 0–15. Q has eight heads; K and V each have one.' : selected.layout === 'heads' ? ' · Display rows are tokens, with heads flattened into columns.' : '';
     panel.append(create('p', 'capture-layout', selected.dtype + layout));
   }
   const video = model.config.media === 'video';

@@ -1,3 +1,4 @@
+import { gemma4Model } from './gemma4.mjs';
 import { qwen3vlModel } from './qwen3-vl.mjs';
 import { gemma3Model } from './gemma3.mjs';
 import { gemma2Model } from './gemma2.mjs';
@@ -150,4 +151,4 @@ function entry(id) {
     reference: architecture.reference ?? hf(id), implementation: runtimeLink('transformer.mjs'), revision, run: createRunner(config) };
 }
 
-export const models = [entry('transformer'), vitModel, kimiModel, mistralModel, gemma2Model, gemma3Model, qwen3vlModel, ...capturedModels, llama, entry('gpt2'), entry('bert'), entry('t5'), entry('mixtral')];
+export const models = [entry('transformer'), vitModel, kimiModel, mistralModel, gemma2Model, gemma3Model, gemma4Model, qwen3vlModel, ...capturedModels, llama, entry('gpt2'), entry('bert'), entry('t5'), entry('mixtral')];

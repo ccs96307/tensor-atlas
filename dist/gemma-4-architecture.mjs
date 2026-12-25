@@ -282,6 +282,11 @@ function renderVariant(container, variant) {
       tile.classList.toggle('kv-source', selected.source === i + 1);
     }
     detail.replaceChildren(...layerDetails(variant, selected));
+    if (variant.id === 'e2b') {
+      const replay = id => '?model=gemma4&example=gemma4-pytorch&step=' + id + '#explorer';
+      detail.append(link('Token embedding ↗', replay('embed')), link('L' + selected.number + ' · PLE ↗', replay('d' + selected.number + '-ple')),
+        link('L' + selected.number + ' · KV ↗', replay('d' + selected.number + '-k')));
+    }
     flow.replaceChildren(dataPath(variant, selected));
   }
   select.value = String(layers.find(layer => layer.source)?.number ?? 1);

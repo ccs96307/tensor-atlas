@@ -107,7 +107,7 @@ export function mountArchitectureIndex() {
       const actions = element('div', 'architecture-links');
       actions.append(link(entry.checkpointSource ? 'Checkpoint configuration' : 'Source', entry.checkpointSource ?? sourceBase + entry.source, true));
       if (browserModels.has(entry.id)) actions.append(link('Browser demo', '?model=' + entry.id + '#explorer'));
-      if (state === 'pytorch') actions.append(link('Replay trace', '?model=' + entry.id + '&example=' + pytorchAdapters[entry.id].example + '#explorer'));
+      if (state === 'pytorch') actions.append(link(entry.id === 'gemma4' ? 'Replay E2B IT · text' : 'Replay trace', '?model=' + entry.id + '&example=' + pytorchAdapters[entry.id].example + '#explorer'));
       if (entry.id === 'kimi_k25') actions.append(
         link('Replay video trace', '?model=kimi_k25&example=' + kimiVideoExample + '#explorer'),
         link('Replay KV cache', '?model=kimi_k25&example=' + kimiCacheExample + '#explorer'),

@@ -82,7 +82,7 @@ function modelPage(model, head, examples) {
     </section>
     <section class="panel model-replays" aria-labelledby="replays-title">
       <h2 id="replays-title">Replay the PyTorch trace</h2>
-      <p>Step through the recorded forward pass and inspect tensor shapes and values in the data flow. This educational capture uses a small configuration with randomly initialized weights.</p>
+      <p>Step through the recorded forward pass and inspect tensor shapes and values in the data flow. ${model.id === 'gemma4' ? 'Recorded with Google’s pretrained Gemma 4 E2B IT weights, text only.' : 'This educational capture uses a small configuration with randomly initialized weights.'}</p>
       <div class="model-replay-actions">
         <a class="run" href="${traceLink(primary)}">${extras.length ? 'Replay image + text' : 'Open trace in explorer'}</a>
         ${extras.map(example => `<a class="repo" href="${traceLink(example)}">Replay ${escape(extraLabels[example] ?? example)}</a>`).join('\n        ')}
