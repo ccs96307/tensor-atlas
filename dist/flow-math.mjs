@@ -86,6 +86,31 @@ function qwenVl(step, group, model) {
   const video = model.config.media === 'video';
   const grid = video ? 'video-grid' : 'image-grid';
   const mask = video ? 'video-mask' : 'image-mask';
+  if (/^v\d+-(attn|out)$/.test(step.id)) {
+    const previous = group.index === 1 ? 'vision-pos' : 'v' + (group.index - 1) + '-out';
+    if (step.id.endsWith('-attn')) {
+      return equation('Q̃, K̃ = RoPE₂ᴅ(Q, K);  A = softmaxₖ(Q̃ K̃ᵀ / √dₕ)', 'A · vision attention probabilities',
+        [['X · incoming visual states', previous], ['Spatial positions and temporal groups', grid]],
+        'Q, K and V are projected from LayerNorm(X). ' + (video ?
+          'Each frame pair has its own 8 × 8 attention matrix per head. Patches from different temporal groups cannot attend to each other.' :
+          'All 16 patches share a single attention grid per head. Each query can read every key.'));
+    }
+    return equation('R = X + Wo concatₕ(Aₕ Vₕ) + bo;  H = R + MLP(LN(R))', 'H · visual residual stream',
+      [['X · skip connection and value source', previous], ['A · vision attention weights', group.key + '-attn']],
+      'V comes from the normalized block input. H continues along the vision tower and also feeds this block’s DeepStack merger. R is an intermediate in the formula.');
+  }
+  if (/^d\d+-(norm|mlp|out)$/.test(step.id)) {
+    const input = group.index === 1 ? 'fusion' : 'd' + (group.index - 1) + '-inject';
+    if (step.id.endsWith('-norm')) return equation('u = ' + rmsNorm, 'u · normalized input',
+      [['x · incoming decoder stream', input]], 'The first block receives the fused prompt. Later blocks in this trace receive the preceding DeepStack update.');
+    const residual = [['x · incoming decoder stream', input], ['A · causal attention weights', group.key + '-attn'],
+      ['u · value projection input', group.key + '-norm']];
+    if (step.id.endsWith('-mlp')) return equation('r = x + Wo concatₕ(Aₕ Vg(h));  f = FFN(RMSNorm(r))', 'f · feed-forward update',
+      residual, swiglu + '. V is projected from u. Each pair of query heads shares a value head g(h). The intermediate r includes the attention residual.');
+    return equation('Hblock = x + Wo concatₕ(Aₕ Vg(h)) + f', 'Hblock · block output before visual addition',
+      [...residual, ['f · feed-forward update', group.key + '-mlp']],
+      'The first residual adds the attention update. The second adds the feed-forward update. Only the first three blocks receive an additional DeepStack update.');
+  }
   if (step.id.endsWith('-deepstack')) return equation('Dᵢ = DeepStackMergerᵢ(Hvision,ᵢ)', 'Dᵢ · visual addend for decoder block ' + group.index,
     [['Hvision,ᵢ · vision block output', group.key + '-out']], 'The vision sequence also continues to the next vision block or the terminal merger. This addend takes a separate path.');
   if (step.id.endsWith('-inject')) return equation('Hnext[b,sⱼ,:] = Hblock[b,sⱼ,:] + Dᵢ[j,:]', 'Hnext · residual stream after DeepStack',
@@ -95,6 +120,19 @@ function qwenVl(step, group, model) {
     [['Normalized decoder state', group.key + '-norm'], ['M-RoPE position coordinates', 'mrope']],
     'Q̃ and K̃ are the rotary projections, with grouped key/value heads. M masks future positions.');
   return {
+    tokens: equation(video ? 'ids = [BOS] ∥ group₁ ∥ group₂ ∥ bytes(prompt)' : 'ids = [BOS] ∥ [259] × 4 ∥ bytes(prompt)',
+      'ids · token sequence', [], video ? 'Each group contains timestamp text and two video slots (ID 260) between vision boundaries. Prompt byte IDs use an offset of 3.' :
+        'Four image slots follow the start token. The demonstration encodes each prompt byte as its value plus 3.'),
+    pixels: equation('P[j,:] = flatten(RGBpatch / 127.5 − 1)', 'P · packed patch rows', [],
+      'Each row packs 3 channels × 2 frames × 4 × 4 pixels. ' + (video ? 'Each consecutive pair of frames forms one temporal group.' : 'The still image is repeated in both time slots.')),
+    [grid]: equation(video ? '(T, H, W) = (4/2, 8/4, 16/4) = (2, 2, 4)' : '(T, H, W) = (2/2, 16/4, 16/4) = (1, 4, 4)',
+      'Grid · temporal groups, patch rows, patch columns', [], 'T × H × W gives 16 patches. Merging each 2 × 2 spatial neighborhood leaves four visual tokens.'),
+    [mask]: equation('mask[b,t] = (ids[b,t] = ' + model.config.mediaToken + ')', 'mask · visual placeholder rows',
+      [['ids · prompt with placeholders', 'tokens']], 'The same positions are used for the initial feature replacement and the three DeepStack additions.'),
+    norm: equation('H = ' + rmsNorm, 'H · normalized decoder states',
+      [['x · last decoder output', 'd' + model.config.decoderLayers + '-out']]),
+    head: equation('logits[b,t,:] = Wlm H[b,t,:]', 'logits · vocabulary scores',
+      [['H · final normalized states', 'norm']], 'Softmax over the last position converts logits to next-token probabilities.'),
     embed: equation('Htext[b,t,:] = E[ids[b,t],:]', 'Htext · prompt embeddings', [['ids · prompt with placeholders', 'tokens']]),
     'patch-embed': equation('V₀[j,:] = Conv3D(P[j,:,:,:,:])', 'V₀ · one vector per packed patch',
       [['P · packed patch blocks', 'pixels']], 'Conv3D projects channels, temporal slots, and spatial pixels to a single feature vector per patch.'),
@@ -160,6 +198,15 @@ export function operationMath(model, step) {
 }
 
 export function operationExample(model, step, trace) {
+  if (model.id === 'qwen3_vl' && step.id.endsWith('-inject')) {
+    const mask = model.config.media === 'video' ? 'video-mask' : 'image-mask';
+    const position = trace[mask].rows.findIndex(row => row[0]);
+    const [after, before, addend] = trace[step.id].variants;
+    if (position < 0 || !before.rows[position] || !addend.rows[0]) return null;
+    return 'First visual slot [' + position + ', 0]: block output ' + before.rows[position][0].toFixed(5) +
+      ' + visual feature (' + addend.rows[0][0].toFixed(5) + ') → ' + after.rows[position][0].toFixed(5) +
+      '. Values are rounded for display.';
+  }
   if (model.id !== 'vit') return null;
   if (step.id === 'patch-embed') {
     const gridValue = trace.conv.rows[6]?.[3];

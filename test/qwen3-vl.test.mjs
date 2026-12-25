@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { modelTopology } from '../dist/model-map.mjs';
+import { operationExample, operationMath } from '../dist/flow-math.mjs';
 import { models } from '../dist/models.mjs';
 import { rasterPatch } from '../dist/qwen3-vl.mjs';
 import { restoreSnapshot } from '../dist/trace.mjs';
@@ -43,6 +44,36 @@ test('Qwen3-VL rejects corrupt image slots, positions and DeepStack values', () 
 });
 
 const video = JSON.parse(await readFile(new URL('../dist/qwen3_vl-video-pytorch-example.json', import.meta.url)));
+
+test('Qwen3-VL explains every image and video step with the correct branch sources', () => {
+  for (const snapshot of [fixture, video]) {
+    const { model, trace } = restoreSnapshot(models, snapshot);
+    const media = model.config.media;
+    const byId = new Map(model.steps.map(step => [step.id, step]));
+    const math = id => operationMath(model, byId.get(id));
+    const sources = id => math(id).inputs.map(([, key]) => key);
+    const seen = new Set();
+    for (const step of model.steps) {
+      assert(math(step.id)?.math, step.id);
+      for (const source of sources(step.id)) {
+        if (source) assert(seen.has(source), step.id + ' needs ' + source);
+      }
+      seen.add(step.id);
+    }
+    assert.deepEqual(sources('v1-attn'), ['vision-pos', media + '-grid']);
+    assert.deepEqual(sources('v2-out'), ['v1-out', 'v2-attn']);
+    assert.deepEqual(sources('d1-norm'), ['fusion']);
+    assert.deepEqual(sources('d4-norm'), ['d3-inject']);
+    assert.deepEqual(sources('d4-out'), ['d3-inject', 'd4-attn', 'd4-norm', 'd4-mlp']);
+    assert.deepEqual(sources('norm'), ['d4-out']);
+    assert.deepEqual(sources('head'), ['norm']);
+    assert.match(math('v1-attn').note, media === 'video' ? /8 × 8/ : /16 patches/);
+    const position = trace[media + '-mask'].rows.findIndex(row => row[0]);
+    const sample = operationExample(model, byId.get('d1-inject'), trace);
+    assert(sample.includes('[' + position + ', 0]'));
+    assert(sample.includes(trace['d1-inject'].rows[position][0].toFixed(5)));
+  }
+});
 
 test('Qwen3-VL restores two temporal groups, time coordinates and video-only DeepStack additions', () => {
   const { model, trace, ids, inputs } = restoreSnapshot(models, video);
