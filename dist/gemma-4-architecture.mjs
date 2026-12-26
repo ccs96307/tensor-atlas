@@ -282,7 +282,9 @@ function renderVariant(container, variant) {
       tile.classList.toggle('kv-source', selected.source === i + 1);
     }
     detail.replaceChildren(...layerDetails(variant, selected));
-    if (variant.id === 'e2b') {
+    const recorded = variant.id === 'e2b';
+    detail.append(element('strong', 'gemma-coverage', recorded ? 'PyTorch replay · E2B IT · text only' : 'Static architecture · no recorded tensors'));
+    if (recorded) {
       const replay = id => '?model=gemma4&example=gemma4-pytorch&step=' + id + '#explorer';
       detail.append(link('Token embedding ↗', replay('embed')), link('L' + selected.number + ' · PLE ↗', replay('d' + selected.number + '-ple')),
         link('L' + selected.number + ' · KV ↗', replay('d' + selected.number + '-k')));

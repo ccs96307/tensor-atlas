@@ -525,3 +525,7 @@ dialog p{color:#c9bcd9;line-height:1.52}
 .e2-readers span{flex-basis:100%;color:#9ae4d2}
 .e2-readers button{border:1px solid #416d64;border-radius:5px;background:#132b27;color:#a7ebd8;padding:6px;font:500 .72rem var(--mono)}
 .e2-readers button:hover{border-color:white}
+
+.gemma-layer-detail .gemma-coverage{display:block;margin:9px 0 4px;color:#cfb9ea;font:600 .74rem/1.5 var(--sans)}
+.gemma-layer-detail a{display:inline-flex;align-items:center;min-height:34px;margin:3px 6px 0 0;padding:5px 8px;border-radius:6px;border:1px solid #34594f;background:#152c29;color:#a2ead5;text-decoration:none}
+.gemma-layer-detail a:hover,.gemma-layer-detail a:focus-visible{border-color:#a2ead5}

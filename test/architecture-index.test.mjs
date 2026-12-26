@@ -64,3 +64,14 @@ test('the GPT-2 example restores the weights, recorded positions, and exact Q/K/
   snapshot.steps.at(-1).capture.line = 569;
   assert.throws(() => restoreSnapshot(models, snapshot), /layout or provenance/);
 });
+
+test('Gemma 4 checkpoint search never presents the E2B text replay as another checkpoint', () => {
+  for (const variant of gemma4Variants) {
+    for (const query of [variant.name, 'Gemma 4 ' + variant.name, 'gemma-4-' + variant.id + '-it', 'google/gemma-4-' + variant.id + '-it']) {
+      const ids = status => filterIndex(catalog.entries, { query, status }).map(row => row.id);
+      assert.deepEqual(ids('all'), ['gemma4'], query);
+      assert.deepEqual(ids('pytorch'), variant.id === 'e2b' ? ['gemma4'] : [], query);
+      assert.deepEqual(ids('index'), variant.id === 'e2b' ? [] : ['gemma4'], query);
+    }
+  }
+});
